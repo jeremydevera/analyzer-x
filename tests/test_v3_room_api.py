@@ -54,6 +54,7 @@ def _seed(n=3, trades_each=12):
                      "worst_run_trades": 1, "closed": closed,
                      "open": [_trade(NOW - H, 0.4, why="END")], "carried": 0,
                      "last_candle_ms": NOW, "status": "on", "since_ms": SINCE, "off_ms": None,
+                     "key": f"{x['id']}@{SINCE}",
                      "finished": False})
     st["cand_count"] = 40
     vr.save_state(st)

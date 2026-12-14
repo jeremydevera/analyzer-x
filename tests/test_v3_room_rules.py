@@ -74,7 +74,7 @@ def test_four_of_five_whole_months_green_is_the_line():
         out = []
         for i, m in enumerate(range(7, 12)):
             for k in range(7):
-                out.append(_t(_month_mid(2026, m) + k * DAY // 2, 1.0 if i < green else -0.1))
+                out.append(_t(_month_mid(2026, m) + k * DAY // 2, 1.0 if i >= 5 - green else -0.1))
         return out
     ok3, why3 = vr.promote_verdict(_score(months(3)))     # 3 of 5 = 60%: under two thirds
     assert not ok3 and "month" in why3

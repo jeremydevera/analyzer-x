@@ -12,6 +12,7 @@ from __future__ import annotations
 import calendar
 import math
 import time
+import zlib
 
 DAY_MS = 86_400_000
 
@@ -119,6 +120,9 @@ def promote_verdict(sc: dict) -> tuple[bool, str]:
         return False, "gap unknown: the coin's cost per trade could not be read"
     if sc["gap"] > GAP_PROMOTE:
         return False, f"gap {_bp(sc['gap'])}, at most {_bp(GAP_PROMOTE)} allowed"
+    drop = demote_reason(sc)
+    if drop:
+        return False, f"it would be switched off at once: {drop}"
     return True, (f"{sc['trades']} trades, {sc['profit']:+.2f} after every cost, "
                   f"{sc['green']} of {sc['whole_months']} whole months green, "
                   f"{sc['luck_share'] * 100:.0f}% of random runs made as much, "
@@ -147,7 +151,8 @@ def rules_words() -> list[str]:
         "Practice only: no order is placed and no real money is used.",
         f"A strategy is switched ON when, over the last {WINDOW_DAYS} days, it closed at least "
         f"{MIN_TRADES} trades, made money after every cost, made money in at least "
-        f"{GREEN_SHARE * 100:.0f}% of its whole months, beat its random-entry runs "
+        f"{GREEN_SHARE * 100:.0f}% of its whole months (rounded up: {green_needed(5)} of 5, "
+        f"{green_needed(6)} of 6), beat its random-entry runs "
         f"({LUCK_PROMOTE * 100:.0f}% or fewer of {LUCK_RUNS} made as much) and its coin's usual "
         f"gap is at most {_bp(GAP_PROMOTE)}.",
         f"It is switched OFF when its last {DEMOTE_DAYS} days lose over at least "
@@ -181,7 +186,7 @@ def state_path():
 
 def _empty_state() -> dict:
     return {"version": 1, "enabled": True, "day": None, "cand_count": 0, "on": {}, "off": {},
-            "log": [], "scored": {}, "errors": []}
+            "past": [], "log": [], "scored": {}, "errors": []}
 
 
 def load_state() -> dict:
@@ -274,6 +279,12 @@ def _day_of(now_ms: int) -> str:
     return f"{g.tm_year:04d}-{g.tm_mon:02d}-{g.tm_mday:02d}"
 
 
+def _day_ms(day: str | None) -> int | None:
+    if not day:
+        return None
+    return calendar.timegm(time.strptime(day, "%Y-%m-%d")) * 1000
+
+
 def _figures(sc: dict) -> str:
     pt = "n/a" if sc["per_trade"] is None else f"{sc['per_trade']:+.2f}"
     return f"{sc['trades']} trades, {sc['profit']:+.2f} total, {pt} a trade"
@@ -282,7 +293,8 @@ def _figures(sc: dict) -> str:
 def empty_words(st: dict, now_ms: int) -> str:
     """What the room examined, never what exists: this week's scored count against the whole
     candidate list."""
-    week = sum(1 for v in st["scored"].values() if int(v["at_ms"]) >= int(now_ms) - 7 * DAY_MS)
+    week = sum(1 for v in st["scored"].values()
+               if v["ok"] is not None and int(v["at_ms"]) >= int(now_ms) - 7 * DAY_MS)
     return (f"Nothing is switched on. This week {week} of {st['cand_count']} candidates were "
             f"scored and none passed; the others are scored on a rotation of one seventh a day.")
 
@@ -323,7 +335,8 @@ def run_day(now_ms: int, *, walk=None, cands=None, log=print) -> dict:
         st["errors"].append({"at_ms": int(now_ms), "id": cand["id"],
                              "text": f"{cand['coin']} {cand['tf']}: {type(e).__name__}: {e}"})
 
-    for cid, x in list(st["on"].items()):
+    judged_on = list(st["on"].items())
+    for cid, x in judged_on:
         try:
             sc = walk(x, now_ms)
         except Exception as e:                                # noqa: BLE001 - named, never demotes
@@ -343,17 +356,18 @@ def run_day(now_ms: int, *, walk=None, cands=None, log=print) -> dict:
     pool = sorted((c for c in cands if c["id"] not in st["on"]
                    and int(st["off"].get(c["id"], {}).get("until_ms", 0)) <= int(now_ms)),
                   key=lambda c: c["id"])
-    first = not st["scored"]
+    first = not any(v["ok"] is not None for v in st["scored"].values())
     n_day = int(now_ms) // DAY_MS
-    todo = [c for i, c in enumerate(pool)
-            if first or i % 7 == n_day % 7 or c["id"] in st["off"]]   # a demoted one is re-checked the day it may return
+    # a stable one-seventh: an id's slot never moves when the pool changes; a demoted one is
+    # re-checked the day it may return
+    todo = [c for c in pool
+            if first or zlib.crc32(c["id"].encode()) % 7 == n_day % 7 or c["id"] in st["off"]]
     passers = []
     for c in todo:
         try:
             sc = walk(c, now_ms)
         except Exception as e:                                # noqa: BLE001
-            failed(c, e)
-            st["scored"][c["id"]] = {"at_ms": int(now_ms), "ok": None, "text": f"walk failed: {e}"}
+            failed(c, e)                      # named; an unread candidate is not a scored one
             continue
         ok, text = promote_verdict(sc)
         st["scored"][c["id"]] = {"at_ms": int(now_ms), "ok": ok, "text": text}
@@ -367,13 +381,20 @@ def run_day(now_ms: int, *, walk=None, cands=None, log=print) -> dict:
             st["scored"][c["id"]]["text"] = f"passed, but {c['coin']} already has one ON: {text}"
             continue
         st["on"][c["id"]] = {**c, "since_ms": int(now_ms), "why": text}
-        st["off"].pop(c["id"], None)
+        if c["id"] in st["off"]:                      # its earlier stint stays in the follower
+            st["past"].append(st["off"].pop(c["id"]))
         on_coins.add(c["coin"])
         promoted.append(c["id"])
         note("on", c["id"], c["coin"], text)
     st["errors"] = st["errors"][-ERR_KEEP:]
     st["log"] = st["log"][-LOG_KEEP:]
-    st["day"] = day
+    attempted = len(todo) + len(judged_on)
+    if not (attempted and errors == attempted):
+        st["day"] = day                               # every walk failing is not a finished day
+    try:                                              # a switch made while this pass ran is kept
+        st["enabled"] = load_state()["enabled"]
+    except RoomUnreadable:
+        pass
     save_state(st)
     return {"promoted": promoted, "demoted": demoted, "scored": len(todo), "errors": errors}
 
@@ -381,6 +402,43 @@ def run_day(now_ms: int, *, walk=None, cands=None, log=print) -> dict:
 # --- the follower ----------------------------------------------------------------------------
 def follow_path():
     return home() / "follow.json"
+
+
+def skey(x: dict) -> str:
+    """One stint of one strategy: its id and the day it was switched on (a strategy switched off
+    and on again has two, and the first one's trades stay in the follower)."""
+    return f"{x['id']}@{int(x['since_ms'])}"
+
+
+def error_path():
+    return home() / "last_error.json"
+
+
+def _set_error(text: str, now_ms: int) -> None:
+    import json
+
+    from tradingagents import forecast_v2
+
+    try:
+        forecast_v2.publish(error_path(), json.dumps({"at_ms": int(now_ms), "text": text}))
+    except OSError:
+        pass
+
+
+def _clear_error() -> None:
+    try:
+        error_path().unlink()
+    except OSError:
+        pass
+
+
+def last_error() -> dict | None:
+    import json
+
+    try:
+        return json.loads(error_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def read_follow() -> dict | None:
@@ -407,30 +465,31 @@ def follow_pass(now_ms: int | None = None, *, run=None, fx=None, plan=None, log=
         st = load_state()
     except RoomUnreadable as e:
         return {"error": f"the room's record cannot be read, nothing was changed: {e}"}
-    prev = {r["id"]: r for r in (read_follow() or {}).get("rows", [])}
+    prev = {r["key"]: r for r in (read_follow() or {}).get("rows", []) if "key" in r}
     targets = [(x, "on", None) for x in st["on"].values()]
-    for cid, x in st["off"].items():
-        if prev.get(cid, {}).get("finished"):
+    stints = list(st["off"].values()) + list(st["past"])
+    for x in stints:
+        if prev.get(skey(x), {}).get("finished"):
             continue
         targets.append((x, "off", int(x["off_ms"])))
     if plan is None and targets:
         plan = vfw.plan_now(now_ms, fx=fx)
     rows, failed = [], []
-    for cid, x in st["off"].items():
-        if prev.get(cid, {}).get("finished"):
-            rows.append(prev[cid])                    # done: its result stays, it is not walked
+    for x in stints:
+        if prev.get(skey(x), {}).get("finished"):
+            rows.append(prev[skey(x)])                # done: its result stays, it is not walked
     for x, status, until in targets:
         try:
             r = vfw.follow(x, plan, int(x["since_ms"]), now_ms, fx=fx, run=run, until_ms=until)
         except Exception as e:                        # noqa: BLE001 - named, never ends the pass
             failed.append({"id": x["id"], "text": f"{x['coin']} {x['tf']}: {type(e).__name__}: {e}"})
-            if x["id"] in prev:
-                rows.append({**prev[x["id"]], "stale": True})
+            if skey(x) in prev:
+                rows.append({**prev[skey(x)], "stale": True})
             continue
         r.update({"status": status, "since_ms": int(x["since_ms"]), "off_ms": until,
-                  "finished": status == "off" and not r["open"]})
+                  "key": skey(x), "finished": status == "off" and not r["open"]})
         rows.append(r)
-    rows.sort(key=lambda r: (r["status"] != "on", r["id"]))
+    rows.sort(key=lambda r: (r["status"] != "on", r["id"], r["since_ms"]))
     out = {"ticked": now_ms, "ticked_s": now_ms // 1000, "rows": rows, "failed": failed,
            "summary": vfw.summary(rows)}
     forecast_v2.publish(follow_path(), json.dumps(out))
@@ -488,29 +547,41 @@ def tick(now_s: float | None = None) -> dict | None:
     now_s = time.time() if now_s is None else now_s
     if now_s - _LAST_TRY < RETRY_S:
         return None
+    _LAST_TRY = now_s                  # whatever follows, a failure waits RETRY_S - never every tick
+    now_ms = int(now_s * 1000)
     try:
         from tradingagents import v3_forward as vfw
 
         st = load_state()
-        now_ms = int(now_s * 1000)
-        day_due = due_day(now_ms, st)
+        day_due = due_day(now_ms, st)              # False for a switched-off room
         fol_due = vfw.due(now_s, (read_follow() or {}).get("ticked_s"))
-        if not st["enabled"] or not (day_due or fol_due):
+        if not (day_due or fol_due):
+            _LAST_TRY = 0.0
             return None
-        _LAST_TRY = now_s              # a pass that raises waits RETRY_S, never every 30 s tick
 
         def passes():
             out = {}
             if day_due:
                 out["day"] = run_day(now_ms)
-            out["follow"] = follow_pass(now_ms)
+                if "error" in out["day"]:
+                    raise RoomUnreadable(out["day"]["error"])
+            out["follow"] = follow_pass(now_ms)    # a switched-off room still ends what is open
+            if "error" in out["follow"]:
+                raise RoomUnreadable(out["follow"]["error"])
             return out
-        return locked(passes, now_s)
+        got = locked(passes, now_s)
+        if got is not None:
+            _clear_error()
+        return got
     except RoomUnreadable as e:
-        print(f"[v3-room] the room's record cannot be read, nothing was changed: {e}", flush=True)
+        msg = f"the room's record cannot be read, nothing was changed: {e}"
+        print(f"[v3-room] {msg}", flush=True)
+        _set_error(msg, now_ms)
         return None
     except Exception as exc:                                       # noqa: BLE001
-        print(f"[v3-room] the pass failed: {type(exc).__name__}: {exc}", flush=True)
+        msg = f"the pass failed: {type(exc).__name__}: {exc}"
+        print(f"[v3-room] {msg}", flush=True)
+        _set_error(msg, now_ms)
         return None
 
 
@@ -556,17 +627,19 @@ def view(now_ms: int | None = None) -> dict:
         return {**base, "ready": False, "enabled": None,
                 "error": f"the room's record cannot be read, nothing was changed: {e}"}
     fol = read_follow() or {}
-    by_id = {r["id"]: r for r in fol.get("rows", [])}
-    on = [_row(x, "on", by_id.get(cid)) for cid, x in st["on"].items()]
-    off = [_row(x, "off", by_id.get(cid)) for cid, x in st["off"].items()]
+    by_id = {r["key"]: r for r in fol.get("rows", []) if "key" in r}
+    on = [_row(x, "on", by_id.get(skey(x))) for x in st["on"].values()]
+    off = [_row(x, "off", by_id.get(skey(x))) for x in [*st["off"].values(), *st["past"]]]
     on.sort(key=lambda r: -r["profit"])
     off.sort(key=lambda r: -(r["off_ms"] or 0))
-    week = sum(1 for v in st["scored"].values() if int(v["at_ms"]) >= now_ms - 7 * DAY_MS)
+    week = sum(1 for v in st["scored"].values()
+               if v["ok"] is not None and int(v["at_ms"]) >= now_ms - 7 * DAY_MS)
     summary = fol.get("summary") or {"trades": 0, "wins": 0, "losses": 0, "profit": 0.0,
                                      "worst_run_usd": 0.0, "worst_run_trades": 0, "open": 0}
     return {**base, "ready": st["day"] is not None or bool(st["on"]), "enabled": st["enabled"],
             "why": "the first pass has not finished yet",
-            "status": {"day": st["day"], "ticked_s": fol.get("ticked_s"), "on": len(on),
+            "last_error": (last_error() or {}).get("text"),
+            "status": {"day": st["day"], "day_ms": _day_ms(st["day"]), "ticked_s": fol.get("ticked_s"), "on": len(on),
                        "off": len(off), "candidates": st["cand_count"], "scored_this_week": week,
                        "empty_words": empty_words(st, now_ms), "errors": st["errors"][-10:],
                        "failed": fol.get("failed", [])},
@@ -606,6 +679,7 @@ def trades_page(page: int = 1, per_page: int = 10, strategy: str | None = None,
     rows, page, pages, per_page = _page(hit, page, per_page)
     return {"trades": rows, "page": page, "pages": pages, "per_page": per_page,
             "total": len(allt), "matched": len(hit),
+            "matched_closed": sum(1 for t in hit if not t["open"]),
             "total_profit": vp.cents(sum(t["pnl"] for t in hit if not t["open"])),
             "open_pnl": vp.cents(sum(t["pnl"] for t in hit if t["open"]))}
 

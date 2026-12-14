@@ -63,3 +63,11 @@ def test_the_empty_room_prints_the_servers_words():
 def test_money_is_scaled_from_the_measured_risk_only_in_one_place():
     assert "MEASURED_RISK = 5" in COMP
     assert "scale" in COMP and "riskNum / MEASURED_RISK" in COMP
+
+
+def test_the_review_fixes_reach_the_screen():
+    assert "last_error" in COMP                                    # a pass that failed says so
+    assert "matched_closed" in COMP                                # the total names what it adds
+    assert "riskOk" in COMP                                        # a bad risk box is said, not hidden
+    assert "day_ms" in COMP and "at_ms" in COMP                    # no ISO date, errors carry a time
+    assert "{r.id}-{r.since_ms}" in COMP.replace("`${r.id}-${r.since_ms}`", "{r.id}-{r.since_ms}")

@@ -23573,3 +23573,58 @@ was fetched.
 **FIX** — the commit that carries this entry (see `git log` for the hash).
 
 **GUARD** — `tests/test_training_fetch.py::test_a_repo_is_read_through_its_raw_readme_and_is_not_called_a_redirect`.
+
+
+## RCA-2026-12-14-A — Auto trade v3: five defects the final review found before the first real pass (NEVER HAPPENED YET)
+
+**CEO**
+- The new Auto trade v3 room was reviewed before it ran once. Five faults were found that
+  would have hit the operator first: unticking the "Daily pass" box also stopped the room
+  following open trades, a first pass made during an exchange outage would have left the room
+  empty for a week while the screen said everything had been examined, and a switch made
+  during the long first pass could tick itself back on.
+- Nothing had run, so nothing was lost: no money, no trade, no wrong figure on any screen.
+- Fixed in the same sitting: each fault has a test that failed first.
+
+**DEV**
+- `tradingagents/v3_room.py` `tick()` returned early for `not st["enabled"]`; `run_day()` wrote
+  a `scored` entry (`ok: None`) for every failed walk and still set `st["day"]`; `promote_verdict()`
+  did not ask `demote_reason()`; `run_day()` saved its start-of-pass copy of the state over a
+  concurrent `switch()`; a re-promotion `pop`ped the first stint's `off` entry, so `follow_pass()`
+  dropped its trades.
+- Invariants that broke: switching a room off may stop DECISIONS, never the following of open trades;
+  an unread candidate is not a scored one; never switch on what the next check drops at once
+  (RCA-2026-10-01-B's shape); a whole-record write must keep what changed while it ran.
+- Guard: `tests/test_v3_room_review_fixes.py` (10 tests, all red on 0eed136, green after).
+
+**SAW** — nothing on a screen: a fresh reviewer read the commits `996846f..0eed136` before the room's
+first pass (`Dec 14, 2026`).
+
+**TIMELINE**
+
+1. `Dec 14, 2026` — operator unticks "Daily pass on" with 3 trades open: `tick` returns None every
+   30 s, `follow.json` freezes, the screen says "open trades are still followed".
+2. First pass with the exchange down: 640 candidates raise, `scored` holds 640 entries (`ok: None`),
+   `day` is set; `first` is now false, so one seventh of them is retried a day, and the screen
+   prints "640 of 640 scored and none passed".
+3. A candidate with 4 of 6 months green and a lost newest month is promoted on day D (the promote
+   rule never read `last_month`) and demoted on D+1 by the demote rule: noise in the log and 14 days
+   of cooldown.
+4. Operator unticks the box 10 minutes into the ~1 hour first pass: `run_day` saves its copy with
+   `enabled: True`, the box ticks itself again.
+5. A strategy demoted after 8 trades (-$11) and re-promoted 14 days later shows only the new stint:
+   the summary flatters the room.
+
+**ROOT CAUSE** — each rule was written and tested alone; the promote and demote rules, the pass and the
+switch, and the stints were never tested against each other.
+
+**WHY IT WAS NOT CAUGHT** — 60 tests passed on 0eed136: each asserted one rule in isolation. The five
+faults live in the SEAMS (promote against demote, a long pass against a switch, a pass against an
+outage), which only a reader of the whole branch could see. This is the repo's "when two guards model
+the same thing, test the lists against each other" rule again.
+
+**COST** — none: found before the first real pass.
+
+**FIX** — the commit that carries this entry (see `git log`).
+
+**GUARD** — `tests/test_v3_room_review_fixes.py`.

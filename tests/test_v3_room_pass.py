@@ -126,7 +126,7 @@ def test_a_walk_that_raises_names_the_candidate_and_never_demotes_an_on_strategy
     assert on["coin"] in named and "klines returned 0 bars" in named
     assert new["coin"] in named and "boom" in named
     assert out["errors"] == 1
-    assert st["day"] == "2026-12-15"                             # the rest of the pass still ran
+    assert st["day"] == "2026-12-14"          # every walk of day 1 failed: not a finished day, tried again
 
 
 def test_an_unreadable_record_stops_the_pass_and_is_never_overwritten(_home):

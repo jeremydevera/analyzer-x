@@ -38,6 +38,37 @@ def _prepared(world):
     return vp.prepare_family(dict(BODY), fx=world, plan=_plan(), now_ms=NOW)
 
 
+def test_a_slice_over_the_whole_window_walks_exactly_as_the_window(world):
+    """`slice_prep` (the v3 room comparison's monthly luck check) cut to the window it came from
+    is the same walk, trade for trade."""
+    prep = _prepared(world)
+    whole = vp.walk_prepared(prep)
+    same = vp.walk_prepared(vp.slice_prep(prep, prep["start"], prep["end"]))
+    assert len(whole["trades"]) > 0
+    assert json.dumps(same["trades"], default=str) == json.dumps(whole["trades"], default=str)
+
+
+def test_a_slice_walks_only_its_own_candles(world):
+    prep = _prepared(world)
+    mid = (prep["start"] + prep["end"]) // 2
+    sl = vp.slice_prep(prep, mid - 10 * 86_400_000, mid)
+    assert int(sl["vb"]["t"][-1]) + sl["bar_ms"] <= mid               # nothing after the cut
+    assert int(sl["vb"]["t"][sl["s0"]]) >= mid - 10 * 86_400_000      # the walk starts at the cut
+    assert sl["s0"] == min(sl["lead"], sl["i0"])                      # with the rule's own lead-in
+    got = vp.walk_prepared(sl)
+    assert all(mid - 10 * 86_400_000 <= int(x["entry_ms"]) <= mid for x in got["trades"])
+    runs = vp.random_bar(sl, got, 3)
+    assert len(runs) == 3
+
+
+def test_a_slice_with_too_few_candles_is_refused():
+    prep = {"p": {"family": "v3_snap", "value": 1.5, "tf": "1h", "sym": "X"}, "t": [0, 3_600_000],
+            "bar_ms": 3_600_000, "lead": 0, "pre": {"bars": {"1h": {"t": [0, 3_600_000]}}},
+            "plan": {}}
+    with pytest.raises(ValueError, match="closed 1h candles in the cut"):
+        vp.slice_prep(prep, 0, 3_600_000)
+
+
 def test_random_bar_has_one_pair_per_run_and_repeats(world):
     prep = _prepared(world)
     walked = vp.walk_prepared(prep)

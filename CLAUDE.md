@@ -3755,3 +3755,35 @@ to promoet and demote a certain strategy"* (v3 had none; v4's picker and the v2 
 Guards: `tests/test_v3_page_prepare.py` (the tab's output unchanged by the split, golden file),
 `tests/test_v3_room_rules.py`, `tests/test_v3_room_pass.py`, `tests/test_v3_room_follow.py`,
 `tests/test_v3_room_api.py`, `tests/test_auto_trade_v3_tab.py`.
+
+## Room combinations for Backtest v3 (Dec 14, 2026)
+
+The operator, Dec 14, 2026: *"in backtest, what I want is to see the different combination of
+room strategy for V3, so I know their win rate for a specific time if I filter it. For example, I
+filter it for past 7 days. What's the win rate for this specific room? So I can compare all of
+them"*, then *"Just follow my requirement"* (no further questions: every call below is mine).
+
+* **What it is:** Backtest v3 -> "Room combinations" (`V3RoomLab.tsx`,
+  `tradingagents/v3_room_lab.py`). Every version of the Auto trade v3 room's rules - judged on 90
+  or 180 days x 10/20/30 trades x win floor none/50%/60% x made money x green months x beats
+  random buys x the live room's switch-offs or "off when it fails" x 10 or 20 on x 4h/1d/both =
+  1,728 versions, the live room's own rules one of them (`is_live`) - replayed day by day.
+* **Built once a UTC day from 01:00 in its own process** (`v3-room-lab` thread -> `tick` ->
+  `nightly`, run lock, `room-lab/status.json` with progress, a failure retried an hour later):
+  each of the live room's 652 candidates is walked ONCE over 365 days by the research's own
+  engine ($5 risk, every cost); "beats random buys" is checked at each month start on the 90 and
+  180 days before it with 20 runs (`v3_page.slice_prep` + `random_bar`), kept in `luck.json` and
+  never walked twice. Measured on BTC 4h: 27 s with its 12 checks; the first build ~1.5-2 h.
+* **No look-ahead:** each 12:00am UTC a version judges on trades CLOSED by that midnight, drops
+  what its switch-off rules drop (14 days before it may come back), switches on the best by
+  profit a trade, one per coin, up to its limit; its trades are those OPENED while on.
+* **Filtered where the data is** (`/api/v3/room-lab`, `/trades`, `/status`): last N days or two
+  dates re-add every version from its trades that CLOSED in them; win rate, wins, losses, profit,
+  worst losing run and green months are the window's own; floors, sort and ten a page on the
+  server; the risk box scales every dollar and the dollar floors; versions with identical trades
+  are one row (`same_as`); an empty list names what was checked.
+* **Said on the page:** candidates are today's cheap coins; luck is monthly with 20 runs, no gap
+  switch-off; every candidate judged daily (the live room rotates a seventh); one continuous walk
+  per strategy; no fixed TP/SL % (trailing stop / average), so those boxes cannot cut.
+
+Guards: `tests/test_v3_room_lab.py` (26), the slice tests in `tests/test_v3_page_prepare.py`.

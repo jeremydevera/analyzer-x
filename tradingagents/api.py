@@ -314,6 +314,18 @@ def _keep_the_row_index_current() -> None:
                         _th.Thread(target=_vroom.tick, name="v3-room", daemon=True).start()
                 except Exception as exc:                       # noqa: BLE001
                     print(f"[v3 room] could not start its thread: {exc!r}", flush=True)
+                # ROOM COMBINATIONS FOR BACKTEST V3 (operator, Dec 14, 2026: "I
+                # filter it for past 7 days. What's the win rate for this
+                # specific room?"): every version of the room's rules replayed
+                # once a UTC day from 01:00, in its OWN process (it reads every
+                # candidate's year), started here when due. Never from a test.
+                try:
+                    from tradingagents import v3_room_lab as _vrl
+
+                    if not any(t.name == "v3-room-lab" for t in _th.enumerate()):
+                        _th.Thread(target=_vrl.tick, name="v3-room-lab", daemon=True).start()
+                except Exception as exc:                       # noqa: BLE001
+                    print(f"[v3 room lab] could not start its thread: {exc!r}", flush=True)
                 # THE SKILL ROOMS (operator, Nov 10, 2026): Backtest v4 measured
                 # again every day and each room's list written once
                 # (v4_daily), and the follower that trades every closed
@@ -849,6 +861,55 @@ def v3_room_switch(body: dict) -> dict:
         return v3_room.switch(bool(body.get("enabled")))
     except v3_room.RoomUnreadable as e:
         raise HTTPException(409, f"the room's record cannot be read, nothing was changed: {e}")
+
+
+@app.get("/api/v3/room-lab")
+def v3_room_lab_list(days: int | None = None, date_from: str | None = None,
+                     date_to: str | None = None, min_win: float | None = None,
+                     min_trades: int | None = None, min_profit: float | None = None,
+                     made_money: bool = False, min_green: int | None = None,
+                     max_dip: float | None = None, tfs: str | None = None,
+                     live_only: bool = False, sort: str = "win_rate", desc: bool = True,
+                     page: int = 1, per_page: int = 10, find: str | None = None,
+                     risk: float | None = None) -> dict:
+    """Room combinations for Backtest v3 (operator, Dec 14, 2026: "I filter it for past 7 days.
+    What's the win rate for this specific room? So I can compare all of them"): every version of
+    the Auto trade v3 room's rules, re-added over the days asked from the trades that closed in
+    them, filtered, sorted and paged here (tradingagents/v3_room_lab.py). Reads only."""
+    from tradingagents import v3_room_lab
+
+    try:
+        out = v3_room_lab.query(days=days, date_from=date_from, date_to=date_to, min_win=min_win,
+                                min_trades=min_trades, min_profit=min_profit,
+                                made_money=made_money, min_green=min_green, max_dip=max_dip,
+                                tfs=tfs, live_only=live_only, sort=sort, desc=desc, page=page,
+                                per_page=per_page, find=find, risk=risk)
+    except ValueError as e:
+        raise HTTPException(400, f"a date box could not be read (use yyyy-mm-dd): {e}")
+    return {**out, "status": v3_room_lab.status()}
+
+
+@app.get("/api/v3/room-lab/trades")
+def v3_room_lab_trades(room: str, days: int | None = None, date_from: str | None = None,
+                       date_to: str | None = None, page: int = 1, per_page: int = 10,
+                       risk: float | None = None) -> dict:
+    """One room version's trades that closed in the days asked, newest first, paged, with the
+    TOTAL PROFIT of every one of them."""
+    from tradingagents import v3_room_lab
+
+    try:
+        return v3_room_lab.room_trades(room, days=days, date_from=date_from, date_to=date_to,
+                                       page=page, per_page=per_page, risk=risk)
+    except ValueError as e:
+        raise HTTPException(400, f"a date box could not be read (use yyyy-mm-dd): {e}")
+
+
+@app.get("/api/v3/room-lab/status")
+def v3_room_lab_status() -> dict:
+    """Whether the nightly comparison is building, how far it got, and why it last failed."""
+    from tradingagents import v3_room_lab
+
+    return {**v3_room_lab.status(), "due": v3_room_lab.due()}
 
 
 @app.post("/api/v3/run")

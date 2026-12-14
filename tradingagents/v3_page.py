@@ -611,6 +611,29 @@ def prepare_family(body: dict, *, fx=None, plan=None, now_ms: int | None = None)
             "bar_ms": bar_ms, "lead": lead, "start": start, "end": end, "end_plan": end_plan}
 
 
+def slice_prep(prep: dict, start_ms: int, end_ms: int) -> dict:
+    """A prepared window cut down to [start_ms, end_ms] without reading again: the candles that
+    opened at or after `start_ms` and closed by `end_ms`, with the rule's own lead-in before them
+    and the rule worked out again over the cut (the filter and universe masks, the entry days, the
+    minutes, books and funding are the whole read's, looked up by index and time). The v3 room
+    comparison checks its random-entry bar month by month on one year's read this way."""
+    from tradingagents import v3_families as vf
+
+    p = prep["p"]
+    fam, v, tf, sym = p["family"], p["value"], p["tf"], p["sym"]
+    t, bar_ms, lead = prep["t"], prep["bar_ms"], prep["lead"]
+    b = prep["pre"]["bars"][tf]
+    i0 = bisect.bisect_left(t, int(start_ms))
+    e = bisect.bisect_right(t, int(end_ms) - bar_ms)
+    if e - i0 < 2:
+        raise ValueError(f"{sym} has {max(0, e - i0)} closed {tf} candles in the cut")
+    a = max(0, i0 - lead)
+    vb = {k: x[a:e] for k, x in b.items()}
+    return {**prep, "i0": i0, "a": a, "s0": i0 - a, "vb": vb, "start": int(start_ms),
+            "end": int(end_ms), "rule": vf.rule(fam, v, tf, vb, sym=sym, plan=prep["plan"]),
+            "forced": vf.forced(fam, v, tf, vb, sym=sym, plan=prep["plan"])}
+
+
 def _walk_kw(prep: dict) -> dict:
     """The engine's keyword arguments for a prepared walk (the random runs use the same)."""
     pre = prep["pre"]

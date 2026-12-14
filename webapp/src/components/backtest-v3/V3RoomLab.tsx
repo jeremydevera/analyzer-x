@@ -1,0 +1,255 @@
+"use client";
+/** ROOM COMBINATIONS (operator, Dec 14, 2026: "I filter it for past 7 days. What's the win rate
+ * for this specific room? So I can compare all of them"). Every version of the Auto trade v3
+ * room's switch-on / switch-off rules, replayed day by day over the last months with the
+ * research's own engine (tradingagents/v3_room_lab.py, built once a night). Every figure, filter,
+ * sort and page is the server's: the days asked re-add each room from the trades that CLOSED in
+ * them, so its win rate, wins, losses and profit are those days' own. The risk box goes to the
+ * server too, which scales every dollar and the dollar floors from the $5 a trade measured.
+ */
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { API_BASE, fmtWhenMs } from "@/lib/api";
+import PageButtons from "@/components/common/PageButtons";
+import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
+
+type Row = { id: string; words: string; live: boolean; same_as: string[]; trades: number;
+  wins: number; losses: number; win_rate: number | null; profit: number; per_trade: number | null;
+  worst_run_usd: number; worst_run_trades: number; per_day: number | null; green: number;
+  months: number; leverage: [number, number] | null; strategies: number; on_now: number };
+type Status = { running: boolean; started_s: number | null; ended_s: number | null; ok: boolean | null;
+  done: number | null; total: number | null; error: string };
+type Lab = { ready: boolean; why?: string; status?: Status; rows: Row[]; page: number; pages: number;
+  matched: number; different: number; versions: number; traded: number; filters: string[];
+  empty_words: string | null; window: { lo_ms: number; hi_ms: number; days: number };
+  tp_rule: string; sl_rule: string; risk_usd: number; base_risk_usd: number; notes: string[];
+  meta: { built_s: number; now_ms: number; first_day_ms: number; candidates: number; measured: number;
+    coins: number; failed: string[]; luck_runs: number; different: number; versions: number; days: number } };
+type Trade = { coin: string; tf: string; setting: string; strategy: string; side: number; entry_ms: number;
+  entry: number; exit_ms: number; exit: number; pnl: number; leverage: number };
+type Trades = { found: boolean; why?: string; trades: Trade[]; page: number; pages: number; matched: number;
+  wins: number; total_profit: number };
+type Key = "id" | "win_rate" | "trades" | "per_day" | "profit" | "per_trade" | "worst_run";
+
+const th = "px-3 py-2 text-left text-theme-xs font-medium text-gray-500 dark:text-gray-400";
+const td = "whitespace-nowrap px-3 py-2 text-theme-sm tabular-nums text-gray-700 dark:text-gray-300";
+const box = "ml-1 w-20 rounded border border-gray-300 px-2 py-1 text-theme-sm dark:border-gray-700 dark:bg-transparent";
+const money = (v: number) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
+const plural = (n: number, w: string) => `${n} ${n === 1 ? w : `${w}s`}`;
+const pct = (v: number | null) => (v === null ? "—" : `${(v * 100).toFixed(1)}%`);
+const day = (ms: number) => fmtWhenMs(ms).replace(/ 12:00am$/, "");
+const EMPTY = { days: "7", from: "", to: "", minWin: "", minTrades: "", minProfit: "", made: false,
+  minGreen: "", maxDip: "", tfs: "", live: false, find: "" };
+
+async function getJson<T>(path: string): Promise<T> {
+  const r = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${path} -> HTTP ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
+export default function V3RoomLab() {
+  const [f, setF] = useState(EMPTY);
+  const [risk, setRisk] = useState("5");
+  const [sort, setSort] = useState<{ key: Key; desc: boolean }>({ key: "win_rate", desc: true });
+  const [page, setPage] = useState(1);
+  const [lab, setLab] = useState<Lab | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [tPage, setTPage] = useState(1);
+  const [trades, setTrades] = useState<Trades | null>(null);
+
+  const set = (k: keyof typeof EMPTY, v: string | boolean) => { setF((o) => ({ ...o, [k]: v })); setPage(1); };
+  const riskNum = Number(risk);
+  const riskOk = Number.isFinite(riskNum) && riskNum > 0;
+
+  // the days asked, as the server reads them: two dates win over "last N days"
+  const windowQuery = useCallback(() => {
+    const q = new URLSearchParams();
+    if (f.from || f.to) { if (f.from) q.set("date_from", f.from); if (f.to) q.set("date_to", f.to); }
+    else if (f.days.trim()) q.set("days", f.days.trim());
+    if (riskOk) q.set("risk", String(riskNum));
+    return q;
+  }, [f.from, f.to, f.days, riskOk, riskNum]);
+
+  const load = useCallback(async () => {
+    const q = windowQuery();
+    const put = (k: string, v: string) => { if (v.trim()) q.set(k, v.trim()); };
+    put("min_win", f.minWin); put("min_trades", f.minTrades); put("min_profit", f.minProfit);
+    put("min_green", f.minGreen); put("max_dip", f.maxDip); put("tfs", f.tfs); put("find", f.find);
+    if (f.made) q.set("made_money", "true");
+    if (f.live) q.set("live_only", "true");
+    q.set("sort", sort.key); q.set("desc", String(sort.desc)); q.set("page", String(page));
+    try { setLab(await getJson<Lab>(`/api/v3/room-lab?${q}`)); setErr(null); }
+    catch (e) { setErr(String((e as Error).message ?? e)); }
+  }, [windowQuery, f, sort, page]);
+
+  useEffect(() => {
+    const t = setTimeout(load, 300);                 // live typing: ask once the typing stops
+    const r = setInterval(load, 120_000);
+    return () => { clearTimeout(t); clearInterval(r); };
+  }, [load]);
+
+  // find by ID opens that row's trade log
+  useEffect(() => {
+    if (f.find.trim() && lab?.rows.length === 1 && open !== lab.rows[0].id) { setOpen(lab.rows[0].id); setTPage(1); }
+  }, [lab, f.find, open]);
+
+  useEffect(() => {
+    if (!open) { setTrades(null); return; }
+    const q = windowQuery();
+    q.set("room", open); q.set("page", String(tPage));
+    getJson<Trades>(`/api/v3/room-lab/trades?${q}`).then(setTrades).catch((e) => setErr(String(e.message ?? e)));
+  }, [open, tPage, windowQuery]);
+
+  const sortBy = (key: Key) => { setSort((o) => ({ key, desc: o.key === key ? !o.desc : true })); setPage(1); };
+  const head = (key: Key, label: string) => (
+    <TableCell isHeader className={`${th} cursor-pointer select-none`} onClick={() => sortBy(key)} title="Click to sort">
+      {label}{sort.key === key ? (sort.desc ? " ▼" : " ▲") : ""}
+    </TableCell>
+  );
+  const plain = (label: string) => <TableCell isHeader className={th}>{label}</TableCell>;
+  const heading = <h2 className="text-lg font-semibold text-gray-800 dark:text-white/90">Room combinations</h2>;
+
+  if (err && !lab) return <div className="rounded-2xl border border-gray-200 p-4 dark:border-gray-800">{heading}<p className="mt-1 text-theme-sm text-error-600">Could not read it: {err}</p></div>;
+  if (!lab) return <div className="rounded-2xl border border-gray-200 p-4 dark:border-gray-800">{heading}</div>;
+  const st = lab.status;
+  const m = lab.meta;
+  return (
+    <div className="space-y-3 rounded-2xl border border-gray-200 p-4 dark:border-gray-800">
+      <div>
+        {heading}
+        <p className="mt-1 max-w-4xl text-theme-sm text-gray-600 dark:text-gray-300">
+          Every version of the Auto trade v3 room&apos;s rules, replayed day by day with the research&apos;s own engine: each midnight
+          a room judges its candidates on the trades they had closed, switches off what its rules drop and switches on the best
+          that pass. Pick the days and compare what each room&apos;s strategies made in them. A look back, never a promise.
+        </p>
+      </div>
+      {st?.running && (
+        <p className="text-theme-sm text-gray-700 dark:text-gray-300">
+          Building now{st.total ? `: ${st.done ?? 0} of ${st.total} candidates read` : ""}{st.started_s ? ` (started ${fmtWhenMs(st.started_s * 1000)})` : ""}.
+        </p>
+      )}
+      {st?.error && <p className="text-theme-sm text-error-600">The last build did not finish and will be tried again: {st.error}</p>}
+      {err && <p className="text-theme-xs text-warning-600">Last refresh failed: {err}</p>}
+      {!lab.ready && <p className="text-theme-sm text-gray-500">{lab.why}. It is built once a night; the first one takes a few hours.</p>}
+
+      {lab.ready && (
+        <>
+          <p className="max-w-4xl text-theme-sm text-gray-700 dark:text-gray-300">
+            <b>{m.versions} room versions tested</b> ({m.different} with different trades; the rest are twins) over {plural(m.measured, "candidate")} on {plural(m.coins, "coin")}
+            {m.measured < m.candidates ? ` (${m.candidates - m.measured} of ${m.candidates} could not be read: ${m.failed.join("; ")})` : ""},
+            replayed every day from {day(m.first_day_ms)} to {fmtWhenMs(m.now_ms)}; built {fmtWhenMs(m.built_s * 1000)}.
+            ${lab.base_risk_usd} risked a trade{riskOk && riskNum !== lab.base_risk_usd ? ` (shown at $${riskNum})` : ""}, leverage up to 20x, the size of each trade set by its stop; every fee, gap and funding paid.
+          </p>
+          <ul className="max-w-4xl list-disc pl-5 text-theme-xs text-gray-500 dark:text-gray-400">
+            {lab.notes.map((n, i) => <li key={i}>{n}</li>)}
+          </ul>
+        </>
+      )}
+
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-2 text-theme-xs text-gray-500">
+        <label>last N days<input className={box} value={f.days} inputMode="numeric" onChange={(e) => set("days", e.target.value)} /></label>
+        <label>or from<input type="date" className={`${box} w-36`} value={f.from} onChange={(e) => set("from", e.target.value)} /></label>
+        <label>to<input type="date" className={`${box} w-36`} value={f.to} onChange={(e) => set("to", e.target.value)} /></label>
+        <label>min win rate %<input className={box} value={f.minWin} inputMode="decimal" onChange={(e) => set("minWin", e.target.value)} /></label>
+        <label>min trades<input className={box} value={f.minTrades} inputMode="numeric" onChange={(e) => set("minTrades", e.target.value)} /></label>
+        <label>min profit $<input className={box} value={f.minProfit} inputMode="decimal" onChange={(e) => set("minProfit", e.target.value)} /></label>
+        <label>min green months<input className={box} value={f.minGreen} inputMode="numeric" onChange={(e) => set("minGreen", e.target.value)} /></label>
+        <label>max worst losing run $<input className={box} value={f.maxDip} inputMode="decimal" onChange={(e) => set("maxDip", e.target.value)} /></label>
+        <label>timeframes
+          <select className={`${box} w-28`} value={f.tfs} onChange={(e) => set("tfs", e.target.value)}>
+            <option value="">any</option><option value="both">4h and 1d</option><option value="4h">4h only</option><option value="1d">1d only</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-1"><input type="checkbox" checked={f.made} onChange={(e) => set("made", e.target.checked)} />made money in these days</label>
+        <label className="flex items-center gap-1"><input type="checkbox" checked={f.live} onChange={(e) => set("live", e.target.checked)} />the live room&apos;s rules</label>
+        <label>find by ID<input className={`${box} w-28`} value={f.find} placeholder="#ABCD2345" onChange={(e) => set("find", e.target.value)} /></label>
+        <label>risk a trade $<input className={box} value={risk} inputMode="decimal" onChange={(e) => { setRisk(e.target.value); setPage(1); }} /></label>
+        <button className="rounded border border-gray-300 px-2 py-1 dark:border-gray-700" onClick={() => { setF({ ...EMPTY, days: "" }); setPage(1); setOpen(null); }}>clear all</button>
+      </div>
+      {!riskOk && <p className="text-theme-xs text-warning-600">Not a risk above zero: every dollar stays at the ${lab.base_risk_usd ?? 5} measured.</p>}
+
+      {lab.ready && (
+        <>
+          <p className="text-theme-sm text-gray-700 dark:text-gray-300">
+            <b>{lab.matched} of {lab.different} room versions</b>{lab.filters.length ? ` with ${lab.filters.join(", ")}` : ""} —
+            trades that closed from {fmtWhenMs(lab.window.lo_ms)} to {fmtWhenMs(lab.window.hi_ms)} ({lab.window.days} days); {lab.traded} versions closed a trade in them.
+            <span className="text-theme-xs text-gray-500"> Max TP % and max SL % cannot cut anything here: every strategy closes by its own trailing stop or average, with no fixed target or stop.</span>
+          </p>
+          {lab.empty_words && <p className="text-theme-sm text-gray-700 dark:text-gray-300">{lab.empty_words}</p>}
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
+                <TableRow>
+                  {head("id", "ID")}{head("win_rate", "Win rate")}{plain("Wins / losses")}{head("trades", "Trades")}{head("per_day", "A day")}
+                  {head("profit", "PROFIT / TOTAL $")}{head("per_trade", "A trade")}{head("worst_run", "Worst losing run")}
+                  {plain("Green months")}{plain("TP")}{plain("SL")}{plain("Leverage")}{plain("Strategies")}{plain("Rules")}
+                </TableRow>
+              </TableHeader>
+              <TableBody className="divide-y divide-gray-100 dark:divide-white/[0.05]">
+                {lab.rows.map((r) => (
+                  <Fragment key={r.id}>
+                    <TableRow className={`cursor-pointer hover:bg-gray-50 dark:hover:bg-white/[0.03] ${open === r.id ? "bg-gray-50 dark:bg-white/[0.03]" : ""}`}
+                      onClick={() => { setOpen(open === r.id ? null : r.id); setTPage(1); }}>
+                      <TableCell className={`${td} font-medium`}>#{r.id}{r.live ? " (live room)" : ""}</TableCell>
+                      <TableCell className={`${td} font-semibold`}>{pct(r.win_rate)}</TableCell>
+                      <TableCell className={td}>{r.wins} / {r.losses}</TableCell>
+                      <TableCell className={td}>{r.trades}</TableCell>
+                      <TableCell className={td}>{r.per_day === null ? "—" : r.per_day.toFixed(2)}</TableCell>
+                      <TableCell className={`${td} font-semibold ${r.trades ? (r.profit >= 0 ? "text-success-600" : "text-error-600") : ""}`}>{r.trades ? money(r.profit) : "no trade"}</TableCell>
+                      <TableCell className={td}>{r.per_trade === null ? "—" : money(r.per_trade)}</TableCell>
+                      <TableCell className={td}>{!r.trades ? "—" : r.worst_run_trades ? `${money(r.worst_run_usd)} over ${plural(r.worst_run_trades, "trade")}` : "no losses"}</TableCell>
+                      <TableCell className={td}>{r.green}/{r.months}</TableCell>
+                      <TableCell className={`${td} min-w-56 whitespace-normal text-theme-xs`}>{lab.tp_rule}</TableCell>
+                      <TableCell className={`${td} min-w-48 whitespace-normal text-theme-xs`}>{lab.sl_rule}</TableCell>
+                      <TableCell className={td}>{r.leverage ? (r.leverage[0] === r.leverage[1] ? `${r.leverage[0]}x` : `${r.leverage[0]}x-${r.leverage[1]}x`) : "—"}</TableCell>
+                      <TableCell className={td}>{r.strategies} used, {r.on_now} on now</TableCell>
+                      <TableCell className={`${td} min-w-96 whitespace-normal text-theme-xs`}>{r.words}{r.same_as.length ? ` Same trades as ${r.same_as.map((x) => `#${x}`).join(", ")}.` : ""}</TableCell>
+                    </TableRow>
+                    {open === r.id && trades && (
+                      <TableRow>
+                        <TableCell colSpan={14} className="px-3 py-2">
+                          {!trades.found ? <p className="text-theme-sm text-gray-500">{trades.why}</p> : (
+                            <>
+                              <p className="text-theme-sm font-semibold text-gray-700 dark:text-gray-300">
+                                TOTAL PROFIT of #{r.id}&apos;s {plural(trades.matched, "trade")} that closed in these days ({trades.wins} won / {trades.matched - trades.wins} lost):{" "}
+                                <span className={trades.total_profit >= 0 ? "text-success-600" : "text-error-600"}>{money(trades.total_profit)}</span>
+                              </p>
+                              <Table>
+                                <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
+                                  <TableRow>{["Coin", "Timeframe", "Strategy", "Side", "Opened", "At", "Closed", "At", "Leverage", "Profit"].map((h, i) => <TableCell key={i} isHeader className={th}>{h}</TableCell>)}</TableRow>
+                                </TableHeader>
+                                <TableBody className="divide-y divide-gray-100 dark:divide-white/[0.05]">
+                                  {trades.trades.map((t, i) => (
+                                    <TableRow key={`${t.strategy}-${t.entry_ms}-${i}`}>
+                                      <TableCell className={td}>{t.coin.replace("_USDT", "")}</TableCell>
+                                      <TableCell className={td}>{t.tf}</TableCell>
+                                      <TableCell className={td}>#{t.strategy.replace(/^#/, "")} trend {t.setting}</TableCell>
+                                      <TableCell className={td}>{t.side > 0 ? "long" : "short"}</TableCell>
+                                      <TableCell className={td}>{fmtWhenMs(t.entry_ms)}</TableCell>
+                                      <TableCell className={td}>{t.entry}</TableCell>
+                                      <TableCell className={td}>{fmtWhenMs(t.exit_ms)}</TableCell>
+                                      <TableCell className={td}>{t.exit}</TableCell>
+                                      <TableCell className={td}>{t.leverage}x</TableCell>
+                                      <TableCell className={`${td} ${t.pnl >= 0 ? "text-success-600" : "text-error-600"}`}>{money(t.pnl)}</TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                              {trades.matched === 0 && <p className="text-theme-sm text-gray-500">This room closed no trade in these days.</p>}
+                              <PageButtons cur={trades.page} pages={trades.pages} goto={setTPage} what="Room trades" />
+                            </>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <PageButtons cur={lab.page} pages={lab.pages} goto={setPage} what="Room versions" />
+        </>
+      )}
+    </div>
+  );
+}

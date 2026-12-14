@@ -64,3 +64,12 @@ rules and shows its own practice results, so the operator does not search by han
 
 The exact call into the random bar for a rolling window (factor a shared function out of `v3_measure`, never copy);
 the page layout within Auto Trade's existing look; tests as named in the plan.
+
+## Calls made while building (Dec 14, 2026)
+
+- Beats random = at most 10% of 100 random-entry runs made as much (promote); more than 30% demotes.
+- One ON strategy per coin; a whole month lost = the newest whole calendar month in the 180 days.
+- Green share is rounded up: 4 of 5 whole months, not 3.
+- Candidates are screened on the research record's gap (5 basis points); the verdict reads the fresh gap from the walk.
+- A strategy that fails to be read is named and never demoted by the failure; a demoted one is re-checked the day it may return.
+- A missed day runs once at once; it never replays the missed days one by one.

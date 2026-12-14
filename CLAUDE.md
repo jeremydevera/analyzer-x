@@ -3708,3 +3708,50 @@ coin, never one timeframe, never one winner, unless they name one.
   places no order. Backtest v3 tab → "Forward test" (`/api/v3/forward`,
   `V3Forward.tsx`); `python -m tradingagents.v3_forward pass|status`. Guard:
   `tests/test_v3_forward.py`.
+
+
+## Auto trade v3 — the practice room for Backtest v3 (Dec 14, 2026)
+
+The operator, Dec 14, 2026: *"can you cratea for backtest v3, create a new tab called Auto trade v3
+use superpower"*, asked after *"does backtest, v3 and v4 has room strategy? what i mean is a criteria
+to promoet and demote a certain strategy"* (v3 had none; v4's picker and the v2 watcher do). Spec:
+`docs/superpowers/specs/2026-12-14-auto-trade-v3-design.md`; plan:
+`docs/superpowers/plans/2026-12-14-auto-trade-v3.md`.
+
+* **What it is:** Auto Trade -> "Auto trade v3" (`/trade-v3`), `tradingagents/v3_room.py`. A PRACTICE
+  room: a daily pass switches Backtest v3 trend strategies ON and OFF by written rules, and every hour
+  a follower walks the ones that are ON with the research's own engine (`v3_forward.follow`, $5 risk,
+  every cost). **No order is ever placed and there is no real-money path** (a test refuses any order
+  name in the module's source).
+* **The rules live in constants, and the screen's words are printed from them** (`rules_words()`):
+  switch ON when, over the last `WINDOW_DAYS` = 180, a strategy closed at least `MIN_TRADES` = 30 trades,
+  made money after every cost, made money in at least two thirds of its whole calendar months, beat its
+  random-entry runs (at most `LUCK_PROMOTE` = 10% of `LUCK_RUNS` = 100 made as much — the research's own
+  bar, `v3_page.random_bar` over `v3_measure._random_runs`, never a copy) and its coin's usual one-side
+  gap is at most `GAP_PROMOTE` = 5 basis points. Switch OFF when its last 30 days lose over 10+ trades,
+  or its newest whole month loses, or more than 30% of the random runs made as much, or the gap passes
+  8 basis points. At most `MAX_ON` = 20, best profit a trade first, one per coin; a switched-off one
+  waits `COOLDOWN_S` = 14 days. Candidates: crypto coins whose gap in the research record is at most
+  5 basis points x four combinations (v3_trend n20/n50 on 4h/1d, filter btc_mood).
+* **One pass a day** (`run_day`, from 00:20 UTC, at once after a missed day and then in ONE pass, never
+  one per missed day): every ON strategy re-judged, the first pass scores every candidate, later passes
+  one seventh a day (a switched-off one is checked the day it may return). **A walk that fails is named
+  and never demotes anything**; an unreadable record stops the pass and is left byte for byte
+  (`RoomUnreadable`, never overwritten). State: `<v3 home>/room/state.json`, follower:
+  `room/follow.json`, both written whole through `forecast_v2.publish`; `room.lock` is a file lock.
+* **A switched-off strategy's open trade is finished, a new one is not counted**
+  (`v3_forward.follow(until_ms=)`); a strategy with nothing open leaves the follower.
+* **An empty room names what was examined** (`empty_words`: "This week N of M candidates were scored
+  and none passed"), never "no strategy exists" — the scored count is a rotation, not the market.
+* **Every list is paged and filtered on the server** (`/api/v3/room/trades`, `/decisions`, ten a page;
+  `total_profit` over every MATCHED closed trade, open ones shown and never counted); the risk box
+  rescales every dollar from the $5 measured. Routes: `/api/v3/room`, `/trades`, `/decisions`,
+  `POST /switch`. The supervisor thread is `v3-room` (never under pytest).
+* **Restart the back end after changing it**, and note the first pass walks ~160 coins x 4
+  combinations with 100 random runs each: expect it to take a long while on a spinning disk.
+* **Not decided (my calls, in the spec):** "a whole month lost" = the newest whole calendar month;
+  one ON per coin; green share rounded up (4 of 5 months, not 3).
+
+Guards: `tests/test_v3_page_prepare.py` (the tab's output unchanged by the split, golden file),
+`tests/test_v3_room_rules.py`, `tests/test_v3_room_pass.py`, `tests/test_v3_room_follow.py`,
+`tests/test_v3_room_api.py`, `tests/test_auto_trade_v3_tab.py`.

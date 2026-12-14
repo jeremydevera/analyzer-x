@@ -49,6 +49,9 @@ const navItems: NavItem[] = [
       // Forecast v4 (operator, Nov 10, 2026: "in auto trade can you create forecast v4 but this
       // time use my backtest v4 data"): the same two questions over Backtest v4's trades.
       { name: "Forecast v4", path: "/forecast-v4" },
+      // Auto trade v3 (operator, Dec 14, 2026: "create a new tab called Auto trade v3"): a practice
+      // room for Backtest v3's trend strategies with written promote and demote rules.
+      { name: "Auto trade v3", path: "/trade-v3" },
     ],
   },
   // v1 IS OFF THE NAV (Sep 24, 2026). The operator, three times:

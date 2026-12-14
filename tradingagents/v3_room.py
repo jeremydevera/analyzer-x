@@ -1,0 +1,159 @@
+"""Auto trade v3 - a PRACTICE room for Backtest v3's trend strategies, with written
+promote and demote rules (operator, Dec 14, 2026: "create a new tab called Auto trade v3
+use superpower"). Spec: docs/superpowers/specs/2026-12-14-auto-trade-v3-design.md.
+
+Practice only. This module places no order, holds no key and has no real-money path: it only
+decides which strategies the follower walks and reports what that walk made. The rules live
+here, as constants, and `rules_words()` prints the screen's words FROM those constants, so the
+words can never differ from what runs.
+"""
+from __future__ import annotations
+
+import calendar
+import math
+import time
+
+DAY_MS = 86_400_000
+
+# --- the rules (spec values) -----------------------------------------------------------------
+GAP_PROMOTE = 0.0005        # a coin's usual one-side gap, at most (5 basis points) to be promoted
+GAP_DEMOTE = 0.0008         # above this (8 basis points) a strategy is demoted
+WINDOW_DAYS = 180           # the days every strategy is judged over
+MIN_TRADES = 30             # closed trades needed in those days
+GREEN_SHARE = 2 / 3         # share of whole months that must make money
+DEMOTE_DAYS = 30            # the recent stretch a demotion looks at
+DEMOTE_MIN_TRADES = 10      # trades needed inside it before it can demote
+LUCK_RUNS = 100             # random-entry runs per strategy
+LUCK_PROMOTE = 0.10         # at most this share of random runs may have made as much
+LUCK_DEMOTE = 0.30          # above this share a strategy is demoted
+MAX_ON = 20                 # strategies ON at once
+COOLDOWN_S = 14 * 86400     # a demoted strategy waits this long before it can come back
+RISK_USD = 5.0              # dollars risked per trade (the research's own)
+FILTER = "btc_mood"
+COMBOS = (("v3_trend", "n20", "4h"), ("v3_trend", "n20", "1d"),
+          ("v3_trend", "n50", "1d"), ("v3_trend", "n50", "4h"))
+
+
+def _month_start_ms(y: int, m: int) -> int:
+    return calendar.timegm((y, m, 1, 0, 0, 0)) * 1000
+
+
+def _next_month(y: int, m: int) -> tuple[int, int]:
+    return (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+def whole_months(now_ms: int, window_days: int = WINDOW_DAYS) -> list[tuple[int, int]]:
+    """The calendar months (UTC) that lie fully inside [now - window, now], oldest first."""
+    start = int(now_ms) - int(window_days) * DAY_MS
+    g = time.gmtime(start / 1000)
+    y, m = g.tm_year, g.tm_mon
+    if _month_start_ms(y, m) < start:
+        y, m = _next_month(y, m)
+    out = []
+    while True:
+        ny, nm = _next_month(y, m)
+        if _month_start_ms(ny, nm) > now_ms:
+            return out
+        out.append((y, m))
+        y, m = ny, nm
+
+
+def _month_of(ms: int) -> tuple[int, int]:
+    g = time.gmtime(int(ms) / 1000)
+    return g.tm_year, g.tm_mon
+
+
+def score(trades: list[dict], random_runs: list, gap: float | None, now_ms: int,
+          window_days: int = WINDOW_DAYS) -> dict:
+    """One strategy judged over the last `window_days`: only its CLOSED trades count (an open
+    one, why END, never does), a trade belongs to the month it closed in, and `luck_share` is
+    the share of random-entry runs that made at least as much money as the strategy did."""
+    start = int(now_ms) - int(window_days) * DAY_MS
+    done = [t for t in trades if t.get("why") != "END" and start <= int(t["exit_ms"]) <= now_ms]
+    profit = sum(float(t["pnl"]) for t in done)
+    months = whole_months(now_ms, window_days)
+    by_month = {mo: 0.0 for mo in months}
+    for t in done:
+        mo = _month_of(t["exit_ms"])
+        if mo in by_month:
+            by_month[mo] += float(t["pnl"])
+    recent_from = int(now_ms) - DEMOTE_DAYS * DAY_MS
+    recent = [t for t in done if int(t["exit_ms"]) >= recent_from]
+    luck = None
+    if random_runs:
+        luck = sum(1 for r in random_runs if float(r[1]) >= profit) / len(random_runs)
+    return {"trades": len(done), "profit": profit,
+            "per_trade": (profit / len(done)) if done else None,
+            "whole_months": len(months),
+            "green": sum(1 for v in by_month.values() if v > 0),
+            "last_month": by_month[months[-1]] if months else None,
+            "last30_trades": len(recent),
+            "last30_profit": sum(float(t["pnl"]) for t in recent),
+            "luck_share": luck, "gap": gap}
+
+
+def _bp(x: float) -> str:
+    return f"{x * 10000:.1f} basis points"
+
+
+def green_needed(whole: int) -> int:
+    return math.ceil(GREEN_SHARE * whole - 1e-9)
+
+
+def promote_verdict(sc: dict) -> tuple[bool, str]:
+    """(True, the figures that passed) or (False, the first rule it failed, in words)."""
+    if sc["trades"] < MIN_TRADES:
+        return False, f"{sc['trades']} trades in {WINDOW_DAYS} days, {MIN_TRADES} needed"
+    if not sc["profit"] > 0:
+        return False, f"profit {sc['profit']:+.2f} after every cost, above zero needed"
+    need = green_needed(sc["whole_months"])
+    if sc["whole_months"] == 0 or sc["green"] < need:
+        return False, (f"{sc['green']} of {sc['whole_months']} whole months made money, "
+                       f"{need} needed")
+    if sc["luck_share"] is None:
+        return False, "no random-entry runs to compare with"
+    if sc["luck_share"] > LUCK_PROMOTE:
+        return False, (f"{sc['luck_share'] * 100:.0f}% of random-entry runs made as much, "
+                       f"at most {LUCK_PROMOTE * 100:.0f}% allowed")
+    if sc["gap"] is None:
+        return False, "gap unknown: the coin's cost per trade could not be read"
+    if sc["gap"] > GAP_PROMOTE:
+        return False, f"gap {_bp(sc['gap'])}, at most {_bp(GAP_PROMOTE)} allowed"
+    return True, (f"{sc['trades']} trades, {sc['profit']:+.2f} after every cost, "
+                  f"{sc['green']} of {sc['whole_months']} whole months green, "
+                  f"{sc['luck_share'] * 100:.0f}% of random runs made as much, "
+                  f"gap {_bp(sc['gap'])}")
+
+
+def demote_reason(sc: dict) -> str | None:
+    """Why a strategy that is ON must be switched off now, or None. A figure that could not be
+    read never demotes (a failed read is not a bad strategy)."""
+    if sc["last30_trades"] >= DEMOTE_MIN_TRADES and sc["last30_profit"] < 0:
+        return (f"the last {DEMOTE_DAYS} days lost {sc['last30_profit']:+.2f} over "
+                f"{sc['last30_trades']} trades")
+    if sc["last_month"] is not None and sc["last_month"] < 0:
+        return f"the newest whole month lost {sc['last_month']:+.2f}"
+    if sc["luck_share"] is not None and sc["luck_share"] > LUCK_DEMOTE:
+        return (f"{sc['luck_share'] * 100:.0f}% of random-entry runs made as much, "
+                f"more than {LUCK_DEMOTE * 100:.0f}% allowed")
+    if sc["gap"] is not None and sc["gap"] > GAP_DEMOTE:
+        return f"the coin's gap grew to {_bp(sc['gap'])}, more than {_bp(GAP_DEMOTE)} allowed"
+    return None
+
+
+def rules_words() -> list[str]:
+    """The rules as the screen prints them - every number read from the constants above."""
+    return [
+        "Practice only: no order is placed and no real money is used.",
+        f"A strategy is switched ON when, over the last {WINDOW_DAYS} days, it closed at least "
+        f"{MIN_TRADES} trades, made money after every cost, made money in at least "
+        f"{GREEN_SHARE * 100:.0f}% of its whole months, beat its random-entry runs "
+        f"({LUCK_PROMOTE * 100:.0f}% or fewer of {LUCK_RUNS} made as much) and its coin's usual "
+        f"gap is at most {_bp(GAP_PROMOTE)}.",
+        f"It is switched OFF when its last {DEMOTE_DAYS} days lose over at least "
+        f"{DEMOTE_MIN_TRADES} trades, or its newest whole month loses, or more than "
+        f"{LUCK_DEMOTE * 100:.0f}% of random runs made as much, or the gap passes "
+        f"{_bp(GAP_DEMOTE)}. A trade already open is finished; no new one is taken.",
+        f"At most {MAX_ON} are ON at once, best profit a trade first, one per coin; a switched-off "
+        f"strategy waits {COOLDOWN_S // 86400} days before it can come back.",
+    ]

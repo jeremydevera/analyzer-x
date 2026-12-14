@@ -34,6 +34,7 @@ import calendar
 import hashlib
 import itertools
 import json
+import re
 import time
 from pathlib import Path
 
@@ -725,6 +726,7 @@ def query(days: int | None = None, date_from: str | None = None, date_to: str | 
             "meta": {k: meta.get(k) for k in ("built_s", "now_ms", "first_day_ms", "candidates",
                                               "measured", "coins", "failed", "luck_runs",
                                               "different", "versions", "days")},
+            "failed_words": failed_words(meta.get("failed") or []),
             "grid": {k: list(v) for k, v in GRID.items()}, "notes": notes()}
 
 
@@ -750,6 +752,38 @@ def _when(ms: int) -> str:
     from tradingagents.positions_view import fmt_when
 
     return fmt_when(ms / 1000)
+
+
+def _px(x) -> float:
+    """A price as the page prints it: 6 significant digits, never the float noise of a stop
+    worked out as a fraction of the entry (0.08186000000000002)."""
+    return float(f"{float(x):.6g}")
+
+
+_FAIL = re.compile(r"^(\S+) (\S+): (?:[A-Za-z_]+(?:Error|Exception): )?(.*)$")
+
+
+def failed_words(failed: list[str]) -> list[str]:
+    """The build's failures as one plain line a reason: "EDGEX_USDT is not a coin the exchange
+    lists (4 strategies, 4h and 1d)" — a coin has two settings on each timeframe, so one cause
+    was printed four times, each behind its Python error name."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for f in failed:
+        m = _FAIL.match(f)
+        coin, tf, why = (m.group(1), m.group(2), m.group(3)) if m else ("", "", f)
+        groups.setdefault((coin, why), []).append(tf)
+    out = []
+    for (coin, why), tfs in groups.items():
+        n = len(tfs)
+        frames = [t for t in ("15m", "30m", "1h", "4h", "1d") if t in tfs] + \
+            sorted({t for t in tfs if t and t not in ("15m", "30m", "1h", "4h", "1d")})
+        head = why if (not coin or coin in why) else f"{coin}: {why}"
+        tail = f"{n} strateg{'y' if n == 1 else 'ies'}"
+        if frames:
+            tail += ", " + (" and ".join(frames) if len(frames) <= 2
+                            else ", ".join(frames[:-1]) + " and " + frames[-1])
+        out.append(f"{head} ({tail})")
+    return out
 
 
 def room_trades(room: str, days: int | None = None, date_from: str | None = None,
@@ -779,8 +813,8 @@ def room_trades(room: str, days: int | None = None, date_from: str | None = None
         c = book.cands[int(book.c[j])]
         rows.append({"coin": c["coin"], "tf": c["tf"], "setting": c["setting"], "strategy": c["id"],
                      "side": int(book.side[j]), "entry_ms": int(book.en[j]),
-                     "entry": float(book.epx[j]), "exit_ms": int(book.ex[j]),
-                     "exit": float(book.xpx[j]), "pnl": vp.cents(float(book.pnl[j]) * scale),
+                     "entry": _px(book.epx[j]), "exit_ms": int(book.ex[j]),
+                     "exit": _px(book.xpx[j]), "pnl": vp.cents(float(book.pnl[j]) * scale),
                      "leverage": int(book.lev[j])})
     pnl = book.pnl[t] * scale
     return {"ready": True, "found": True, "id": doc["rooms"][ri]["id"], "trades": rows,

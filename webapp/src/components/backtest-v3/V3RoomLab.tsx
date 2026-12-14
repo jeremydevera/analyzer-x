@@ -22,6 +22,7 @@ type Lab = { ready: boolean; why?: string; status?: Status; rows: Row[]; page: n
   matched: number; different: number; versions: number; traded: number; filters: string[];
   empty_words: string | null; window: { lo_ms: number; hi_ms: number; days: number };
   tp_rule: string; sl_rule: string; risk_usd: number; base_risk_usd: number; notes: string[];
+  failed_words: string[];
   meta: { built_s: number; now_ms: number; first_day_ms: number; candidates: number; measured: number;
     coins: number; failed: string[]; luck_runs: number; different: number; versions: number; days: number } };
 type Trade = { coin: string; tf: string; setting: string; strategy: string; side: number; entry_ms: number;
@@ -136,7 +137,7 @@ export default function V3RoomLab() {
         <>
           <p className="max-w-4xl text-theme-sm text-gray-700 dark:text-gray-300">
             <b>{m.versions} room versions tested</b> ({m.different} with different trades; the rest are twins) over {plural(m.measured, "candidate")} on {plural(m.coins, "coin")}
-            {m.measured < m.candidates ? ` (${m.candidates - m.measured} of ${m.candidates} could not be read: ${m.failed.join("; ")})` : ""},
+            {m.measured < m.candidates ? ` (${m.candidates - m.measured} of ${m.candidates} could not be read: ${(lab.failed_words ?? []).join("; ")})` : ""},
             replayed every day from {day(m.first_day_ms)} to {fmtWhenMs(m.now_ms)}; built {fmtWhenMs(m.built_s * 1000)}.
             ${lab.base_risk_usd} risked a trade{riskOk && riskNum !== lab.base_risk_usd ? ` (shown at $${riskNum})` : ""}, leverage up to 20x, the size of each trade set by its stop; every fee, gap and funding paid.
           </p>

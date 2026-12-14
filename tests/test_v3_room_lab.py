@@ -284,6 +284,39 @@ def test_a_rooms_trades_are_paged_newest_first_with_the_whole_total():
     assert lab.room_trades("#NOPE1234", doc=doc)["found"] is False
 
 
+def test_a_trade_s_prices_print_without_float_noise():
+    """Found on the first real build, Dec 14, 2026: 0G 4h #CUMCEURG closed at
+    0.08186000000000002 and BIO #U57J3JWP at 0.013124499999999996 in the trade log."""
+    doc, rules = _doc()
+    book = doc["book"]
+    book.epx[:] = 0.08186000000000002
+    book.xpx[:] = 0.013124499999999996
+    got = lab.room_trades(rules[1]["id"], days=7, doc=doc)
+    assert got["trades"]
+    for t in got["trades"]:
+        assert t["entry"] == 0.08186 and t["exit"] == 0.0131245
+
+
+def test_failures_are_one_plain_line_a_reason():
+    """Found on the first real build: EDGEX_USDT was listed four times (n20 and n50 on 4h and
+    1d), each with 'ValueError:' in front."""
+    failed = ["EDGEX_USDT 4h: ValueError: EDGEX_USDT is not a coin the exchange lists",
+              "EDGEX_USDT 1d: ValueError: EDGEX_USDT is not a coin the exchange lists",
+              "EDGEX_USDT 1d: ValueError: EDGEX_USDT is not a coin the exchange lists",
+              "EDGEX_USDT 4h: ValueError: EDGEX_USDT is not a coin the exchange lists",
+              "K003_USDT 1d: RuntimeError: no candles"]
+    assert lab.failed_words(failed) == [
+        "EDGEX_USDT is not a coin the exchange lists (4 strategies, 4h and 1d)",
+        "K003_USDT: no candles (1 strategy, 1d)"]
+    assert lab.failed_words([]) == []
+    assert lab.failed_words(["something odd"]) == ["something odd (1 strategy)"]
+
+
+def test_the_page_prints_the_plain_failure_lines():
+    src = (ROOT / "webapp/src/components/backtest-v3/V3RoomLab.tsx").read_text(encoding="utf-8")
+    assert "failed_words" in src and "m.failed.join" not in src
+
+
 def test_nothing_is_built_yet_says_so():
     assert lab.query()["ready"] is False
     assert "not been built" in lab.query()["why"]

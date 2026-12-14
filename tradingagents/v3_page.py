@@ -563,26 +563,23 @@ def universe_words(plan: dict, family: str, sym: str, start_ms: int, end_ms: int
     return out
 
 
-def run_family(body: dict, *, fx=None, plan=None, now_ms: int | None = None) -> dict:
-    """One press of Run with a v3 family picked: the family's rule, its own
-    exit, its universe and one filter over the window that ends `now_ms` (None:
-    the clock), walked once (see the module doc), with every row and figure
-    the tab prints."""
+def prepare_family(body: dict, *, fx=None, plan=None, now_ms: int | None = None) -> dict:
+    """Everything one family walk needs, read once: the pick checked, the
+    window's candles, costs and funding, the universe and filter masks, the
+    rule. `walk_prepared` walks it and `random_bar` draws the research's
+    random entries over it (Auto trade v3 judges a rolling window with both,
+    never a copy of either)."""
     from tradingagents import (
         backtest_report as br,
-        v3_engine as ve,
         v3_families as vf,
         v3_filters as vfl,
         v3_measure as vm,
-        v3_research as vrs,
-        venue,
     )
 
     if fx is None:
         from tradingagents.dataflows import exchange as fx
     p = parse_family(body, coins=set(fx.trading_symbols()))
     plan = load_plan() if plan is None else plan
-    t0 = time.time()
     fam, v, tf, filt, sym = p["family"], p["value"], p["tf"], p["filter"], p["sym"]
     bar_ms = br.TFS[tf][1] * 1000
     end = int(time.time() * 1000) if now_ms is None else int(now_ms)
@@ -607,12 +604,64 @@ def run_family(body: dict, *, fx=None, plan=None, now_ms: int | None = None) -> 
     vb = {k: x[a:] for k, x in b.items()}
     s0 = i0 - a
     rule = vf.rule(fam, v, tf, vb, sym=sym, plan=plan)
-    got = ve.walk(vb, vm.dirs_of(rule, ok_l, ok_s, a), vf.exit_spec(fam, v, tf), start=s0,
-                  forced=vf.forced(fam, v, tf, vb, sym=sym, plan=plan), bar_s=bar_ms // 1000,
-                  contract=pre["contract"], fees=pre["fees"], flat_slip=pre["slip"],
-                  risk_usd=p["risk_usd"], fine=pre["fine"], book=pre["book"],
-                  funding=pre["funding"])
-    signals = vm._signals(rule, long_m, short_m, keep_l, keep_s, flags, a, s0)
+    return {"p": p, "plan": plan, "pre": pre, "t": t, "i0": i0, "a": a, "s0": s0, "vb": vb,
+            "rule": rule, "forced": vf.forced(fam, v, tf, vb, sym=sym, plan=plan),
+            "long_m": long_m, "short_m": short_m, "keep_l": keep_l, "keep_s": keep_s,
+            "ok_l": ok_l, "ok_s": ok_s, "flags": flags, "spec": vf.exit_spec(fam, v, tf),
+            "bar_ms": bar_ms, "lead": lead, "start": start, "end": end, "end_plan": end_plan}
+
+
+def _walk_kw(prep: dict) -> dict:
+    """The engine's keyword arguments for a prepared walk (the random runs use the same)."""
+    pre = prep["pre"]
+    return {"start": prep["s0"], "forced": prep["forced"], "bar_s": prep["bar_ms"] // 1000,
+            "contract": pre["contract"], "fees": pre["fees"], "flat_slip": pre["slip"],
+            "risk_usd": prep["p"]["risk_usd"], "fine": pre["fine"], "book": pre["book"],
+            "funding": pre["funding"]}
+
+
+def walk_prepared(prep: dict) -> dict:
+    """The one walk of a prepared family run: `v3_engine.walk`'s answer."""
+    from tradingagents import v3_engine as ve, v3_measure as vm
+
+    return ve.walk(prep["vb"], vm.dirs_of(prep["rule"], prep["ok_l"], prep["ok_s"], prep["a"]),
+                   prep["spec"], **_walk_kw(prep))
+
+
+def random_bar(prep: dict, walked: dict, runs: int) -> list[list]:
+    """The research's luck bar over a prepared window: `runs` random-entry
+    runs (`v3_measure._random_runs`, seeds `v3_random.seed_of`), each placing
+    as many orders per month and side as the real walk did, on the family's
+    entry days. [[trades, profit], ...], one pair per run."""
+    from tradingagents import v3_families as vf, v3_measure as vm, v3_random as vrn
+
+    p = prep["p"]
+    fam, tf, filt, sym = p["family"], p["tf"], p["filter"], p["sym"]
+    part = {"bars": prep["vb"], "a": prep["a"], "start": prep["s0"], "rule": prep["rule"],
+            "forced": prep["forced"]}
+    days = vf.entry_days(fam, prep["pre"]["bars"][tf], tf)
+    seeds = [vrn.seed_of(sym, tf, fam, filt, k) for k in range(runs)]
+    return vm._random_runs(part, walked, prep["ok_l"], prep["ok_s"], days, prep["bar_ms"], seeds,
+                           _walk_kw(prep), prep["spec"])["random"]
+
+
+def run_family(body: dict, *, fx=None, plan=None, now_ms: int | None = None) -> dict:
+    """One press of Run with a v3 family picked: the family's rule, its own
+    exit, its universe and one filter over the window that ends `now_ms` (None:
+    the clock), walked once (see the module doc), with every row and figure
+    the tab prints."""
+    from tradingagents import v3_measure as vm, v3_research as vrs, venue
+
+    if fx is None:
+        from tradingagents.dataflows import exchange as fx
+    t0 = time.time()
+    prep = prepare_family(body, fx=fx, plan=plan, now_ms=now_ms)
+    p, plan, pre, t, i0, a, s0, vb = (prep[k] for k in ("p", "plan", "pre", "t", "i0", "a", "s0", "vb"))
+    bar_ms, end_plan = prep["bar_ms"], prep["end_plan"]
+    fam, v, tf, filt, sym = p["family"], p["value"], p["tf"], p["filter"], p["sym"]
+    got = walk_prepared(prep)
+    signals = vm._signals(prep["rule"], prep["long_m"], prep["short_m"], prep["keep_l"],
+                          prep["keep_s"], prep["flags"], a, s0)
     rows, missed, summary = _tally(got, vb["t"], (int(t[-1]) + bar_ms - int(t[i0])) / vm.DAY_MS)
     summary["filter"] = signals
     summary["filter_words"] = vrs._filter_counts(signals)

@@ -3819,4 +3819,4 @@ Dec 14, 2026, the live rules +$297.90 over the same months).
   switch-on it held 7 of the real room's 20 strategies (monthly luck with 20 runs and daily
   judging here), and the page prints that overlap.
 
-Guards: `tests/test_v3_room_forward.py` (21).
+Guards: `tests/test_v3_room_forward.py` (20).

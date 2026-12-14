@@ -104,8 +104,10 @@ def window_days(since_ms: int, now_ms: int) -> int:
     return next((d for d in vp.DAYS if d >= need), vp.DAYS[-1])
 
 
-def follow(x: dict, plan: dict, since_ms: int, now_ms: int, *, fx=None, run=None) -> dict:
-    """One strategy walked to `now_ms`; only trades that OPENED at or after `since_ms`."""
+def follow(x: dict, plan: dict, since_ms: int, now_ms: int, *, fx=None, run=None,
+           until_ms: int | None = None) -> dict:
+    """One strategy walked to `now_ms`; only trades that OPENED at or after `since_ms` (and,
+    when `until_ms` is given - a strategy switched off then - before it)."""
     from tradingagents import v3_page as vp
 
     run = run or vp.run_family
@@ -114,7 +116,8 @@ def follow(x: dict, plan: dict, since_ms: int, now_ms: int, *, fx=None, run=None
                "risk_usd": RISK_USD}, fx=fx, plan=plan, now_ms=now_ms)
     from tradingagents import v3_research as vrs
 
-    keep = [t for t in got["trades"] if int(t["entry_ms"]) >= since_ms]
+    keep = [t for t in got["trades"] if int(t["entry_ms"]) >= since_ms
+            and (until_ms is None or int(t["entry_ms"]) < until_ms)]
     closed = [t for t in keep if t["why"] != "END"]
     pnls = [t["pnl"] for t in closed]
     worst, worst_n = vp.worst_run(pnls)

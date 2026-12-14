@@ -376,3 +376,63 @@ def run_day(now_ms: int, *, walk=None, cands=None, log=print) -> dict:
     st["day"] = day
     save_state(st)
     return {"promoted": promoted, "demoted": demoted, "scored": len(todo), "errors": errors}
+
+
+# --- the follower ----------------------------------------------------------------------------
+def follow_path():
+    return home() / "follow.json"
+
+
+def read_follow() -> dict | None:
+    """The follower's last record, or None when there is none or it cannot be read."""
+    import json
+
+    try:
+        return json.loads(follow_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def follow_pass(now_ms: int | None = None, *, run=None, fx=None, plan=None, log=print) -> dict:
+    """Walk every ON strategy to now (trades opened since it was promoted) and every OFF
+    strategy that still holds a trade or was never walked since (trades opened before it was
+    switched off; the one open at that moment is finished, no new one is counted). A walk that
+    fails keeps that strategy's last rows, marked stale, and is named. Places no order."""
+    import json
+
+    from tradingagents import forecast_v2, v3_forward as vfw
+
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    try:
+        st = load_state()
+    except RoomUnreadable as e:
+        return {"error": f"the room's record cannot be read, nothing was changed: {e}"}
+    prev = {r["id"]: r for r in (read_follow() or {}).get("rows", [])}
+    targets = [(x, "on", None) for x in st["on"].values()]
+    for cid, x in st["off"].items():
+        if prev.get(cid, {}).get("finished"):
+            continue
+        targets.append((x, "off", int(x["off_ms"])))
+    if plan is None and targets:
+        plan = vfw.plan_now(now_ms, fx=fx)
+    rows, failed = [], []
+    for cid, x in st["off"].items():
+        if prev.get(cid, {}).get("finished"):
+            rows.append(prev[cid])                    # done: its result stays, it is not walked
+    for x, status, until in targets:
+        try:
+            r = vfw.follow(x, plan, int(x["since_ms"]), now_ms, fx=fx, run=run, until_ms=until)
+        except Exception as e:                        # noqa: BLE001 - named, never ends the pass
+            failed.append({"id": x["id"], "text": f"{x['coin']} {x['tf']}: {type(e).__name__}: {e}"})
+            if x["id"] in prev:
+                rows.append({**prev[x["id"]], "stale": True})
+            continue
+        r.update({"status": status, "since_ms": int(x["since_ms"]), "off_ms": until,
+                  "finished": status == "off" and not r["open"]})
+        rows.append(r)
+    rows.sort(key=lambda r: (r["status"] != "on", r["id"]))
+    out = {"ticked": now_ms, "ticked_s": now_ms // 1000, "rows": rows, "failed": failed,
+           "summary": vfw.summary(rows)}
+    forecast_v2.publish(follow_path(), json.dumps(out))
+    log(f"[v3-room] followed {len(targets)} strategies, {len(failed)} failed")
+    return {"followed": len(targets), "failed": failed}

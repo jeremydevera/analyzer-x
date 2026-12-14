@@ -157,3 +157,222 @@ def rules_words() -> list[str]:
         f"At most {MAX_ON} are ON at once, best profit a trade first, one per coin; a switched-off "
         f"strategy waits {COOLDOWN_S // 86400} days before it can come back.",
     ]
+
+
+# --- state -----------------------------------------------------------------------------------
+class RoomUnreadable(Exception):
+    """The room's record exists but cannot be read. The room stops and says why; the file is
+    never overwritten (a half-written record is evidence, not scratch)."""
+
+
+def home():
+    from pathlib import Path
+
+    from tradingagents import stores
+
+    p = Path(stores.V3.home) / "room"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def state_path():
+    return home() / "state.json"
+
+
+def _empty_state() -> dict:
+    return {"version": 1, "enabled": True, "day": None, "cand_count": 0, "on": {}, "off": {},
+            "log": [], "scored": {}, "errors": []}
+
+
+def load_state() -> dict:
+    import json
+
+    p = state_path()
+    if not p.exists():
+        return _empty_state()
+    try:
+        st = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(st, dict) or not isinstance(st.get("on"), dict):
+            raise ValueError("not a room record")
+    except (OSError, ValueError) as e:
+        raise RoomUnreadable(f"{p}: {e}") from e
+    base = _empty_state()
+    base.update(st)
+    return base
+
+
+def save_state(st: dict) -> None:
+    import json
+
+    from tradingagents import forecast_v2
+
+    forecast_v2.publish(state_path(), json.dumps(st))
+
+
+# --- the candidates and the walk -------------------------------------------------------------
+def research_dir():
+    from pathlib import Path
+
+    from tradingagents import stores
+
+    return Path(stores.V3.home) / "research" / "all-coins"
+
+
+def candidates(records_dir=None) -> list[dict]:
+    """Crypto coins whose usual one-side gap in the research's record is at most GAP_PROMOTE,
+    times the four combinations; the id is Backtest v3's own (`v3_page.family_id`)."""
+    import gzip
+    import json
+    from pathlib import Path
+
+    from tradingagents import v3_page as vp
+
+    d = Path(records_dir) if records_dir else research_dir()
+    out = []
+    for f in sorted(d.glob("*.json.gz")):
+        try:
+            with gzip.open(f, "rt", encoding="utf-8") as fh:
+                rec = json.loads(fh.read())
+            slip = rec["pre"]["flat_slip"]
+        except (OSError, ValueError, KeyError):
+            continue                 # a record that cannot be read is not a candidate
+        if rec.get("kind") != "crypto" or slip is None or slip > GAP_PROMOTE:
+            continue
+        for fam, setting, tf in COMBOS:
+            c = {"coin": rec["coin"], "family": fam, "tf": tf, "setting": setting, "filter": FILTER}
+            c["id"] = vp.family_id({"sym": c["coin"], "tf": tf, "family": fam, "setting": setting,
+                                    "filter": FILTER})
+            out.append(c)
+    return out
+
+
+def walk_score(cand: dict, now_ms: int, *, fx=None, plan=None) -> dict:
+    """One candidate walked over the last WINDOW_DAYS with the research's own engine, $5 risk,
+    every cost, and its random-entry runs; returned as `score`."""
+    from tradingagents import v3_forward as vfw, v3_page as vp
+
+    plan = vfw.plan_now(now_ms, fx=fx) if plan is None else plan
+    body = {"sym": cand["coin"], "tf": cand["tf"], "signal": cand["family"],
+            "setting": cand["setting"], "filter": cand["filter"], "days": WINDOW_DAYS,
+            "risk_usd": RISK_USD}
+    prep = vp.prepare_family(body, fx=fx, plan=plan, now_ms=now_ms)
+    walked = vp.walk_prepared(prep)
+    t, i0, bar_ms = prep["t"], prep["i0"], prep["bar_ms"]
+    rows, _missed, _sum = vp._tally(walked, prep["vb"]["t"],
+                                    (int(t[-1]) + bar_ms - int(t[i0])) / DAY_MS)
+    runs = vp.random_bar(prep, walked, LUCK_RUNS)
+    return score([vfw._slim(r) for r in rows], runs, prep["pre"]["slip"], now_ms)
+
+
+# --- the daily picker ------------------------------------------------------------------------
+LOG_KEEP = 500
+ERR_KEEP = 100
+
+
+def _day_of(now_ms: int) -> str:
+    g = time.gmtime(int(now_ms) / 1000)
+    return f"{g.tm_year:04d}-{g.tm_mon:02d}-{g.tm_mday:02d}"
+
+
+def _figures(sc: dict) -> str:
+    pt = "n/a" if sc["per_trade"] is None else f"{sc['per_trade']:+.2f}"
+    return f"{sc['trades']} trades, {sc['profit']:+.2f} total, {pt} a trade"
+
+
+def empty_words(st: dict, now_ms: int) -> str:
+    """What the room examined, never what exists: this week's scored count against the whole
+    candidate list."""
+    week = sum(1 for v in st["scored"].values() if int(v["at_ms"]) >= int(now_ms) - 7 * DAY_MS)
+    return (f"Nothing is switched on. This week {week} of {st['cand_count']} candidates were "
+            f"scored and none passed; the others are scored on a rotation of one seventh a day.")
+
+
+def run_day(now_ms: int, *, walk=None, cands=None, log=print) -> dict:
+    """The daily pass: re-judge every ON strategy (demote what fails), score the first pass's
+    every candidate - later, one seventh of the rest a day - and promote the best that pass,
+    up to MAX_ON, one per coin, none still cooling. A walk that fails is named and never
+    demotes anything. An unreadable record stops the pass, untouched."""
+    try:
+        st = load_state()
+    except RoomUnreadable as e:
+        return {"error": f"the room's record cannot be read, nothing was changed: {e}"}
+    day = _day_of(now_ms)
+    if not st["enabled"]:
+        return {"skipped": "the room is switched off"}
+    if st["day"] == day:
+        return {"skipped": f"already judged on {day}"}
+    if walk is None:
+        from tradingagents import v3_forward as vfw
+
+        plan = vfw.plan_now(now_ms)
+
+        def walk(c, n):
+            return walk_score(c, n, plan=plan)
+    cands = candidates() if cands is None else cands
+    st["cand_count"] = len(cands)
+    errors, promoted, demoted = 0, [], []
+
+    def note(action, cid, coin, text):
+        st["log"].append({"at_ms": int(now_ms), "id": cid, "coin": coin, "action": action,
+                          "text": text})
+        log(f"[v3-room] {action} {cid} {coin}: {text}")
+
+    def failed(cand, e):
+        nonlocal errors
+        errors += 1
+        st["errors"].append({"at_ms": int(now_ms), "id": cand["id"],
+                             "text": f"{cand['coin']} {cand['tf']}: {type(e).__name__}: {e}"})
+
+    for cid, x in list(st["on"].items()):
+        try:
+            sc = walk(x, now_ms)
+        except Exception as e:                                # noqa: BLE001 - named, never demotes
+            failed({**x, "id": cid}, e)
+            continue
+        why = demote_reason(sc)
+        if why:
+            st["off"][cid] = {**x, "off_ms": int(now_ms),
+                              "until_ms": int(now_ms) + COOLDOWN_S * 1000, "why": why}
+            del st["on"][cid]
+            demoted.append(cid)
+            note("off", cid, x["coin"], why)
+        else:
+            x["checked_ms"], x["figures"] = int(now_ms), _figures(sc)
+
+    on_coins = {x["coin"] for x in st["on"].values()}
+    pool = sorted((c for c in cands if c["id"] not in st["on"]
+                   and int(st["off"].get(c["id"], {}).get("until_ms", 0)) <= int(now_ms)),
+                  key=lambda c: c["id"])
+    first = not st["scored"]
+    n_day = int(now_ms) // DAY_MS
+    todo = [c for i, c in enumerate(pool)
+            if first or i % 7 == n_day % 7 or c["id"] in st["off"]]   # a demoted one is re-checked the day it may return
+    passers = []
+    for c in todo:
+        try:
+            sc = walk(c, now_ms)
+        except Exception as e:                                # noqa: BLE001
+            failed(c, e)
+            st["scored"][c["id"]] = {"at_ms": int(now_ms), "ok": None, "text": f"walk failed: {e}"}
+            continue
+        ok, text = promote_verdict(sc)
+        st["scored"][c["id"]] = {"at_ms": int(now_ms), "ok": ok, "text": text}
+        if ok:
+            passers.append((sc["per_trade"], c, sc, text))
+    for _pt, c, sc, text in sorted(passers, key=lambda r: -r[0]):
+        if len(st["on"]) >= MAX_ON:
+            st["scored"][c["id"]]["text"] = f"passed, but the room is full ({MAX_ON} ON): {text}"
+            continue
+        if c["coin"] in on_coins:
+            st["scored"][c["id"]]["text"] = f"passed, but {c['coin']} already has one ON: {text}"
+            continue
+        st["on"][c["id"]] = {**c, "since_ms": int(now_ms), "why": text}
+        st["off"].pop(c["id"], None)
+        on_coins.add(c["coin"])
+        promoted.append(c["id"])
+        note("on", c["id"], c["coin"], text)
+    st["errors"] = st["errors"][-ERR_KEEP:]
+    st["log"] = st["log"][-LOG_KEEP:]
+    st["day"] = day
+    save_state(st)
+    return {"promoted": promoted, "demoted": demoted, "scored": len(todo), "errors": errors}

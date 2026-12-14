@@ -303,6 +303,17 @@ def _keep_the_row_index_current() -> None:
                         _th.Thread(target=_vfw.tick, name="v3-forward", daemon=True).start()
                 except Exception as exc:                       # noqa: BLE001
                     print(f"[v3 forward] could not start its thread: {exc!r}", flush=True)
+                # AUTO TRADE V3 (operator, Dec 14, 2026): a practice room that
+                # promotes and demotes Backtest v3 trend strategies by written
+                # rules - the daily pass at 00:20 UTC and an hourly follower.
+                # Its own thread; practice only, no order path.
+                try:
+                    from tradingagents import v3_room as _vroom
+
+                    if not any(t.name == "v3-room" for t in _th.enumerate()):
+                        _th.Thread(target=_vroom.tick, name="v3-room", daemon=True).start()
+                except Exception as exc:                       # noqa: BLE001
+                    print(f"[v3 room] could not start its thread: {exc!r}", flush=True)
                 # THE SKILL ROOMS (operator, Nov 10, 2026): Backtest v4 measured
                 # again every day and each room's list written once
                 # (v4_daily), and the follower that trades every closed
@@ -800,6 +811,44 @@ def v3_forward_state() -> dict:
     if st is None:
         return {"ready": False, "why": "the first pass has not finished yet"}
     return {"ready": True, **st}
+
+
+@app.get("/api/v3/room")
+def v3_room_view() -> dict:
+    """Auto trade v3 (operator, Dec 14, 2026): a PRACTICE room for Backtest v3's trend
+    strategies - the rules in words, what is ON and OFF and why, and what each made.
+    Reads only; places no order (tradingagents/v3_room.py)."""
+    from tradingagents import v3_room
+
+    return v3_room.view()
+
+
+@app.get("/api/v3/room/trades")
+def v3_room_trades(page: int = 1, per_page: int = 10, strategy: str | None = None,
+                   coin: str | None = None, sort: str = "exit") -> dict:
+    """The room's trades, filtered, sorted and paged on the server."""
+    from tradingagents import v3_room
+
+    return v3_room.trades_page(page, per_page, strategy, coin, sort)
+
+
+@app.get("/api/v3/room/decisions")
+def v3_room_decisions(page: int = 1, per_page: int = 10) -> dict:
+    """The room's switch-ons and switch-offs, newest first, paged."""
+    from tradingagents import v3_room
+
+    return v3_room.decisions_page(page, per_page)
+
+
+@app.post("/api/v3/room/switch")
+def v3_room_switch(body: dict) -> dict:
+    """Switch the room's daily pass on or off. The follower keeps finishing what is open."""
+    from tradingagents import v3_room
+
+    try:
+        return v3_room.switch(bool(body.get("enabled")))
+    except v3_room.RoomUnreadable as e:
+        raise HTTPException(409, f"the room's record cannot be read, nothing was changed: {e}")
 
 
 @app.post("/api/v3/run")

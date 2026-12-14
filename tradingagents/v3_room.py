@@ -436,3 +436,188 @@ def follow_pass(now_ms: int | None = None, *, run=None, fx=None, plan=None, log=
     forecast_v2.publish(follow_path(), json.dumps(out))
     log(f"[v3-room] followed {len(targets)} strategies, {len(failed)} failed")
     return {"followed": len(targets), "failed": failed}
+
+
+# --- the loop --------------------------------------------------------------------------------
+DAY_PASS_AFTER_S = 20 * 60      # the daily pass is due from 00:20 UTC
+RETRY_S = 600                   # a tick that found work waits this long before trying again
+_LAST_TRY = 0.0
+
+
+def due_day(now_ms: int, st: dict) -> bool:
+    """True when today's (UTC) pass has not been made and it is 00:20 UTC or later - or no pass
+    was ever made, or a whole day was missed (the PC was off): then at once, in ONE pass."""
+    if not st["enabled"]:
+        return False
+    if st["day"] is None:
+        return True
+    today = _day_of(now_ms)
+    if st["day"] >= today:
+        return False
+    last = calendar.timegm(time.strptime(st["day"], "%Y-%m-%d")) // 86400
+    if int(now_ms) // DAY_MS - last >= 2:
+        return True                    # a whole day was missed: at once, in one pass
+    return (int(now_ms) // 1000) % 86400 >= DAY_PASS_AFTER_S
+
+
+def locked(fn, now_s: float | None = None):
+    """Run `fn` under `room.lock` (an exclusive file lock, never a pid); None when another pass
+    holds it. Used by the tick and by a pass run by hand."""
+    from tradingagents import portable
+
+    with open(home() / "room.lock", "a+b") as fh:
+        try:
+            portable.lock_exclusive(fh, blocking=False)
+        except OSError:
+            return None
+        try:
+            return fn()
+        finally:
+            portable.unlock(fh)
+
+
+def tick(now_s: float | None = None) -> dict | None:
+    """The supervisor's call: the daily pass when due, then the follower when due or when the
+    daily pass ran; None when nothing is due or another pass holds the lock. Never raises and
+    never runs under pytest."""
+    import os
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    global _LAST_TRY
+    now_s = time.time() if now_s is None else now_s
+    if now_s - _LAST_TRY < RETRY_S:
+        return None
+    try:
+        from tradingagents import v3_forward as vfw
+
+        st = load_state()
+        now_ms = int(now_s * 1000)
+        day_due = due_day(now_ms, st)
+        fol_due = vfw.due(now_s, (read_follow() or {}).get("ticked_s"))
+        if not st["enabled"] or not (day_due or fol_due):
+            return None
+        _LAST_TRY = now_s              # a pass that raises waits RETRY_S, never every 30 s tick
+
+        def passes():
+            out = {}
+            if day_due:
+                out["day"] = run_day(now_ms)
+            out["follow"] = follow_pass(now_ms)
+            return out
+        return locked(passes, now_s)
+    except RoomUnreadable as e:
+        print(f"[v3-room] the room's record cannot be read, nothing was changed: {e}", flush=True)
+        return None
+    except Exception as exc:                                       # noqa: BLE001
+        print(f"[v3-room] the pass failed: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
+# --- what the screen reads -------------------------------------------------------------------
+def switch(enabled: bool) -> dict:
+    st = load_state()
+    st["enabled"] = bool(enabled)
+    save_state(st)
+    return {"enabled": st["enabled"]}
+
+
+def _row(x: dict, state: str, f: dict | None) -> dict:
+    from tradingagents import v3_research as vrs
+
+    target, stop = vrs.exit_words(x["family"], x["setting"], x["tf"])
+    closed = (f or {}).get("closed", [])
+    opened = (f or {}).get("open", [])
+    every = sorted(closed + opened, key=lambda t: t["entry_ms"])
+    wins = (f or {}).get("wins", 0)
+    losses = (f or {}).get("losses", 0)
+    n = wins + losses
+    return {"id": x["id"], "coin": x["coin"], "family": x["family"], "tf": x["tf"],
+            "setting": x["setting"], "filter": x["filter"], "target": target, "stop": stop,
+            "leverage": every[-1]["leverage"] if every else None,
+            "profit": (f or {}).get("profit", 0.0), "wins": wins, "losses": losses,
+            "trades": n, "win_rate": (wins / n) if n else None,
+            "worst_run_usd": (f or {}).get("worst_run_usd", 0.0),
+            "worst_run_trades": (f or {}).get("worst_run_trades", 0),
+            "open": len(opened), "since_ms": int(x["since_ms"]),
+            "off_ms": x.get("off_ms"), "until_ms": x.get("until_ms"),
+            "why": x.get("why", ""), "figures": x.get("figures"), "state": state,
+            "stale": bool((f or {}).get("stale")), "followed": f is not None,
+            "last_candle_ms": (f or {}).get("last_candle_ms")}
+
+
+def view(now_ms: int | None = None) -> dict:
+    """GET /api/v3/room: the rules in words, the status, every strategy with its figures."""
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    base = {"rules": rules_words(), "on": [], "off": []}
+    try:
+        st = load_state()
+    except RoomUnreadable as e:
+        return {**base, "ready": False, "enabled": None,
+                "error": f"the room's record cannot be read, nothing was changed: {e}"}
+    fol = read_follow() or {}
+    by_id = {r["id"]: r for r in fol.get("rows", [])}
+    on = [_row(x, "on", by_id.get(cid)) for cid, x in st["on"].items()]
+    off = [_row(x, "off", by_id.get(cid)) for cid, x in st["off"].items()]
+    on.sort(key=lambda r: -r["profit"])
+    off.sort(key=lambda r: -(r["off_ms"] or 0))
+    week = sum(1 for v in st["scored"].values() if int(v["at_ms"]) >= now_ms - 7 * DAY_MS)
+    summary = fol.get("summary") or {"trades": 0, "wins": 0, "losses": 0, "profit": 0.0,
+                                     "worst_run_usd": 0.0, "worst_run_trades": 0, "open": 0}
+    return {**base, "ready": st["day"] is not None or bool(st["on"]), "enabled": st["enabled"],
+            "why": "the first pass has not finished yet",
+            "status": {"day": st["day"], "ticked_s": fol.get("ticked_s"), "on": len(on),
+                       "off": len(off), "candidates": st["cand_count"], "scored_this_week": week,
+                       "empty_words": empty_words(st, now_ms), "errors": st["errors"][-10:],
+                       "failed": fol.get("failed", [])},
+            "on": on, "off": off, "summary": summary}
+
+
+def _page(items: list, page: int, per_page: int) -> tuple[list, int, int, int]:
+    per_page = max(1, min(int(per_page or 10), 100))
+    pages = max(1, -(-len(items) // per_page))
+    page = max(1, min(int(page or 1), pages))
+    return items[(page - 1) * per_page:page * per_page], page, pages, per_page
+
+
+def trades_page(page: int = 1, per_page: int = 10, strategy: str | None = None,
+                coin: str | None = None, sort: str = "exit") -> dict:
+    """Every trade the follower holds, filtered, sorted and paged HERE (never in the browser);
+    `total` is every trade, `matched` the ones the filters keep, `total_profit` the closed
+    matched ones added up (open ones are shown, never counted)."""
+    from tradingagents import v3_page as vp
+
+    fol = read_follow() or {}
+    allt = []
+    for r in fol.get("rows", []):
+        for t, is_open in [(t, False) for t in r["closed"]] + [(t, True) for t in r["open"]]:
+            allt.append({"strategy": r["id"], "coin": r["coin"], "tf": r["tf"], "state": r["status"],
+                         "side": t["side"], "entry_ms": t["entry_ms"], "entry": t["entry"],
+                         "exit_ms": t["exit_ms"], "exit": t["exit"], "why": t["why"],
+                         "pnl": t["pnl"], "leverage": t["leverage"], "notional": t["notional"],
+                         "open": is_open})
+    hit = [t for t in allt if (not strategy or t["strategy"] == strategy)
+           and (not coin or coin.strip().upper() in t["coin"])]
+    keys = {"exit": (lambda t: t["entry_ms"] if t["open"] else t["exit_ms"], True),
+            "entry": (lambda t: t["entry_ms"], True),
+            "profit": (lambda t: t["pnl"], True), "loss": (lambda t: t["pnl"], False)}
+    key, rev = keys.get(sort, keys["exit"])
+    hit.sort(key=key, reverse=rev)
+    rows, page, pages, per_page = _page(hit, page, per_page)
+    return {"trades": rows, "page": page, "pages": pages, "per_page": per_page,
+            "total": len(allt), "matched": len(hit),
+            "total_profit": vp.cents(sum(t["pnl"] for t in hit if not t["open"])),
+            "open_pnl": vp.cents(sum(t["pnl"] for t in hit if t["open"]))}
+
+
+def decisions_page(page: int = 1, per_page: int = 10) -> dict:
+    """The log of switch-ons and switch-offs, newest first, paged."""
+    try:
+        log = load_state()["log"]
+    except RoomUnreadable as e:
+        return {"decisions": [], "page": 1, "pages": 1, "per_page": per_page, "total": 0,
+                "error": str(e)}
+    items = list(reversed(log))
+    rows, page, pages, per_page = _page(items, page, per_page)
+    return {"decisions": rows, "page": page, "pages": pages, "per_page": per_page,
+            "total": len(items)}

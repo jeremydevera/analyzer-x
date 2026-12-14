@@ -912,6 +912,46 @@ def v3_room_lab_status() -> dict:
     return {**v3_room_lab.status(), "due": v3_room_lab.due()}
 
 
+@app.get("/api/v3/room/versions")
+def v3_room_versions(days: int | None = None, date_from: str | None = None,
+                     date_to: str | None = None, min_win: float | None = None,
+                     min_trades: int | None = None, min_profit: float | None = None,
+                     made_money: bool = False, max_dip: float | None = None,
+                     tfs: str | None = None, live_only: bool = False, sort: str = "profit",
+                     desc: bool = True, page: int = 1, per_page: int = 10,
+                     find: str | None = None, risk: float | None = None) -> dict:
+    """Every room version in practice (operator, Dec 14, 2026: "can you deploy all of them in auto
+    trade v3 so that we can test how much profit will it produce for each of the room strategy?"):
+    each version's trades opened since it was switched on, filtered, sorted and paged here
+    (tradingagents/v3_room_forward.py). Practice only; reads only."""
+    from tradingagents import v3_room_forward, v3_room_lab
+
+    try:
+        out = v3_room_forward.query(days=days, date_from=date_from, date_to=date_to,
+                                    min_win=min_win, min_trades=min_trades, min_profit=min_profit,
+                                    made_money=made_money, max_dip=max_dip, tfs=tfs,
+                                    live_only=live_only, sort=sort, desc=desc, page=page,
+                                    per_page=per_page, find=find, risk=risk)
+    except ValueError as e:
+        raise HTTPException(400, f"a date box could not be read (use yyyy-mm-dd): {e}")
+    return {**out, "build": {**v3_room_lab.status(), "due": v3_room_lab.due()}}
+
+
+@app.get("/api/v3/room/versions/trades")
+def v3_room_versions_trades(room: str, days: int | None = None, date_from: str | None = None,
+                            date_to: str | None = None, page: int = 1, per_page: int = 10,
+                            risk: float | None = None) -> dict:
+    """One room version's practice trades that closed in the days asked, newest first, paged, with
+    the TOTAL PROFIT of every one of them; its open trades apart."""
+    from tradingagents import v3_room_forward
+
+    try:
+        return v3_room_forward.room_trades(room, days=days, date_from=date_from, date_to=date_to,
+                                           page=page, per_page=per_page, risk=risk)
+    except ValueError as e:
+        raise HTTPException(400, f"a date box could not be read (use yyyy-mm-dd): {e}")
+
+
 @app.post("/api/v3/run")
 def v3_run(body: dict) -> dict:
     """One coin and one idea, run the v3 way on Gate's own data: waiting

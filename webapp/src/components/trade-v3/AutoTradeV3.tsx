@@ -10,6 +10,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { API_BASE, fmtWhenMs } from "@/lib/api";
 import PageButtons from "@/components/common/PageButtons";
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
+import V3RoomVersions from "@/components/trade-v3/V3RoomVersions";
 
 const MEASURED_RISK = 5;
 type Row = { id: string; coin: string; family: string; tf: string; setting: string; filter: string;
@@ -284,6 +285,8 @@ export default function AutoTradeV3() {
           </>
         )}
       </div>
+
+      <V3RoomVersions />
     </div>
   );
 }

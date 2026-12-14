@@ -319,14 +319,18 @@ def masks(r: dict, s: dict, tf_of: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return ok, drop
 
 
-def replay(r: dict, s: dict, book: Book, days: list[int], tf_of: np.ndarray) -> dict:
-    """One room version over every day: its stints (candidate, on, off) and the trades its
-    strategies OPENED while on (indexes into the book)."""
-    ok, drop = masks(r, s, tf_of)
-    on: dict[int, int] = {}
-    cool = np.zeros(len(book.cands), dtype=np.int64)
-    stints = []
-    cap = r["max_on"]
+def advance(r: dict, ok: np.ndarray, drop: np.ndarray, order: list, book: Book, days: list[int],
+            on: dict[int, int], cool: np.ndarray, stints: list,
+            held_coins: frozenset = frozenset()) -> None:
+    """A room's midnights, in order, from the state it holds (`on`: candidate -> switched on at,
+    `cool`: candidate -> may come back at; both changed in place). Each midnight it switches off
+    what its rules drop (into `stints` as (candidate, on, off), back no sooner than 14 days),
+    then switches on the best that pass, one a coin, up to its limit. ONE loop for the replay and
+    for the forward record (v3_room_forward), so the two can never decide differently.
+    `held_coins`: coins of switched-on strategies this build could not measure - each keeps its
+    coin and its place, never judged (a walk that fails never switches anything off)."""
+    cap = r["max_on"] - len(held_coins)
+    held_ix = {i for i, c in enumerate(book.cands) if c["coin"] in held_coins} if held_coins else set()
     for k, d in enumerate(days):
         if on:
             for ci in [c for c in on if drop[c, k]]:
@@ -334,11 +338,11 @@ def replay(r: dict, s: dict, book: Book, days: list[int], tf_of: np.ndarray) -> 
                 cool[ci] = d + COOLDOWN_MS
         if len(on) >= cap:
             continue
-        o = s["order"][k]
+        o = order[k]
         o = o[ok[o, k] & (cool[o] <= d)]
         if not len(o):
             continue
-        coins = {int(book.coin_ix[c]) for c in on}
+        coins = {int(book.coin_ix[c]) for c in on} | {int(book.coin_ix[c]) for c in held_ix}
         for ci in o.tolist():
             if ci in on or int(book.coin_ix[ci]) in coins:
                 continue
@@ -346,6 +350,16 @@ def replay(r: dict, s: dict, book: Book, days: list[int], tf_of: np.ndarray) -> 
             coins.add(int(book.coin_ix[ci]))
             if len(on) >= cap:
                 break
+
+
+def replay(r: dict, s: dict, book: Book, days: list[int], tf_of: np.ndarray) -> dict:
+    """One room version over every day: its stints (candidate, on, off) and the trades its
+    strategies OPENED while on (indexes into the book)."""
+    ok, drop = masks(r, s, tf_of)
+    on: dict[int, int] = {}
+    cool = np.zeros(len(book.cands), dtype=np.int64)
+    stints = []
+    advance(r, ok, drop, s["order"], book, days, on, cool, stints)
     stints += [(ci, since, None) for ci, since in on.items()]
     parts = []
     for ci, a, b in stints:
@@ -918,7 +932,14 @@ def nightly(log=print) -> int:
     try:
         _write_status(st)
         build(progress=progress, log=log)
-        st.update(ok=True, built_day=_today(now_s))
+        st.update(ok=True, built_day=_today(now_s), forward_error="")
+        try:                                   # every version's practice, carried to tonight
+            from tradingagents import v3_room_forward
+
+            v3_room_forward.after_build()
+        except Exception as exc:                               # noqa: BLE001 - named, never the build's
+            st["forward_error"] = f"{type(exc).__name__}: {exc}"[:500]
+            log(f"v3 room lab: the practice record was NOT carried forward - {st['forward_error']}")
     except Exception as exc:                                   # noqa: BLE001 - the reason is the product
         st.update(ok=False, error=f"{type(exc).__name__}: {exc}"[:500])
         log(f"v3 room lab: the build FAILED - {st['error']}")

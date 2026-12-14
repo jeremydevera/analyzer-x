@@ -3787,3 +3787,36 @@ them"*, then *"Just follow my requirement"* (no further questions: every call be
   per strategy; no fixed TP/SL % (trailing stop / average), so those boxes cannot cut.
 
 Guards: `tests/test_v3_room_lab.py` (26), the slice tests in `tests/test_v3_page_prepare.py`.
+
+## Every room version in practice — Auto trade v3 (Dec 14, 2026)
+
+The operator, Dec 14, 2026: *"can you deploy all of them in auto trade v3 so that we can test how
+much profit will it produce for each of the room strategy?"* — asked after being told that picking
+the best version on past months lost money (the best-so-far version each month: −$1.90 over Aug -
+Dec 14, 2026, the live rules +$297.90 over the same months).
+
+* **What it is:** Auto trade v3 → "Every room version, in practice" (`V3RoomVersions.tsx`,
+  `tradingagents/v3_room_forward.py`). All 1,728 versions of the room's rules switched on at one
+  moment, `since_ms` = **Dec 14, 2026 6:05pm** (`python -m tradingagents.v3_room_forward deploy`,
+  once; it refuses a second time), each holding the strategies its replay held then. Practice
+  only: nothing places an order.
+* **A forward record, never a look back.** Each night after the room comparison build
+  (`v3_room_lab.nightly` → `after_build`), every version takes each NEW 12:00am UTC from the state
+  it holds through the replay's own day loop (`v3_room_lab.advance`, shared; the replay was checked
+  identical to the stored build after the split) - nothing decided before is decided again. A
+  version's trades are those its strategies OPENED after `since_ms` while it held them, from the
+  build's own walks; a closed trade is written once (add-only, `trades`), never changed or removed,
+  and a later night's walk that lands it at another minute is the same trade, never a second
+  (one trade at a time per strategy). Open trades are shown apart and never counted.
+* **A strategy the build could not measure is HELD** (keeps its coin and its place, named on the
+  page), never switched off - a walk that fails never demotes anything (v3_room's rule).
+* **A failure here never fails the build** (`status.json` `forward_error`, said on the page); an
+  unreadable `forward.json` is never written over (`ForwardUnreadable`).
+* **The page:** versions holding exactly the same strategies are one row (350 at the switch-on);
+  last N days / two dates re-add each version from its trades that CLOSED in them; floors, sort and
+  ten a page on the server; risk box scales every dollar; find by ID opens the log (TOTAL PROFIT,
+  open trades apart). **The live rules' row is this test's copy, never the room**: at the
+  switch-on it held 7 of the real room's 20 strategies (monthly luck with 20 runs and daily
+  judging here), and the page prints that overlap.
+
+Guards: `tests/test_v3_room_forward.py` (21).

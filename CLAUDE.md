@@ -3820,3 +3820,32 @@ Dec 14, 2026, the live rules +$297.90 over the same months).
   judging here), and the page prints that overlap.
 
 Guards: `tests/test_v3_room_forward.py` (20).
+
+## Auto trade v3 watches its open trades on the LIVE price (MANDATORY — Dec 15, 2026)
+
+The operator, Dec 15, 2026: *"i want a live websocket instead refreshing every hour, i might get
+liquidated with your strategy remember t his i've been saying this million times"* (the same ask
+as Sep 14, 2026's "demo and live to be realtime ... websocket"). **Every room, follower or forward
+test watches its open trades on the live exchange price from its first commit - never only an
+hourly or per-candle refresh.**
+
+* `tradingagents/v3_room_live.py`, the API's `v3-room-live` thread: ONE `live_price.PriceFeed`
+  subscribed to the coins the room holds a trade on. Every 2 s each open trade's new ticks are
+  walked against the stop it holds (`walk_ticks`: checked first, then a trail moves behind the
+  tick, never loosened - `v3_rules.trail_walk`'s order).
+* **A touch is a TRIGGER, never the decision** (the runner's rule): once the touched minute has
+  closed (`SETTLE_S` = 75 s) the follower runs at once and the engine, over that minute, books the
+  exit. A candle close of a followed timeframe starts it `CLOSE_SETTLE_S` (90 s) later. The hourly
+  pass still runs; the watcher only makes it come sooner.
+* The engine's still-open trade carries `stop_now` and `trail_dist` (`v3_engine._trade`, kept by
+  `v3_page._tally` and `v3_forward._slim` for END trades only), so the watcher starts from the
+  stop the walk carried.
+* `<room>/live.json` → `GET /api/v3/room/live` → the "Live" panel on Auto trade v3: price now,
+  stop now, distance to it, liquidation price (`entry x (1 - side x (1/leverage - maintenance
+  rate))`, the contract's own rate; unknown is said, never 0), distance to it, profit now (the
+  walk's own figure with every cost, moved to this price). A down feed is said and shows no price;
+  a watcher that stopped writing for 30 s reads as stopped.
+* Practice only: no order, no key. The "every room version" forward record (1,728 versions) is
+  still nightly.
+
+Guard: `tests/test_v3_room_live.py` (12).

@@ -487,7 +487,10 @@ def _trade(s: int, entry: float, entry_ms: int, entry_bar: int, levels: dict, si
             hit = (b_ms, c[j], "TIME")
         if hit is not None:
             return done(hit, j)
-    return done((int(t[n - 1]) + bar_ms, c[n - 1], "END"), n - 1)
+    # still open: the stop it holds NOW (a trail has moved it) and the trail's distance, so the
+    # live watcher (v3_room_live) can check every tick against the stop the walk carried
+    return {**done((int(t[n - 1]) + bar_ms, c[n - 1], "END"), n - 1),
+            "stop_now": float(stop), "trail_dist": levels.get("trail")}
 
 
 def _market_twin(s: int, i: int, levels: dict, ctx: dict) -> dict:

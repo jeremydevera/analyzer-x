@@ -314,6 +314,18 @@ def _keep_the_row_index_current() -> None:
                         _th.Thread(target=_vroom.tick, name="v3-room", daemon=True).start()
                 except Exception as exc:                       # noqa: BLE001
                     print(f"[v3 room] could not start its thread: {exc!r}", flush=True)
+                # ...and its open trades watched on the LIVE price (operator, Dec 15,
+                # 2026: "i want a live websocket instead refreshing every hour, i might
+                # get liquidated"): one socket, a stop touch or a candle close starts the
+                # follower at once. Practice only; never from a test.
+                try:
+                    from tradingagents import v3_room_live as _vlive
+
+                    if not any(t.name == "v3-room-live" for t in _th.enumerate()):
+                        _th.Thread(target=_vlive.run_forever, name="v3-room-live",
+                                   daemon=True).start()
+                except Exception as exc:                       # noqa: BLE001
+                    print(f"[v3 room live] could not start its thread: {exc!r}", flush=True)
                 # ROOM COMBINATIONS FOR BACKTEST V3 (operator, Dec 14, 2026: "I
                 # filter it for past 7 days. What's the win rate for this
                 # specific room?"): every version of the room's rules replayed
@@ -842,6 +854,17 @@ def v3_room_trades(page: int = 1, per_page: int = 10, strategy: str | None = Non
     from tradingagents import v3_room
 
     return v3_room.trades_page(page, per_page, strategy, coin, sort)
+
+
+@app.get("/api/v3/room/live")
+def v3_room_live() -> dict:
+    """The room's open trades on the LIVE price (operator, Dec 15, 2026: "i want a live
+    websocket instead refreshing every hour"): price now, the stop held, the liquidation price
+    and the profit now, from the `v3-room-live` watcher's own socket; a watcher that stopped
+    writing reads as stopped, never as its last price (tradingagents/v3_room_live.py)."""
+    from tradingagents import v3_room_live
+
+    return v3_room_live.read()
 
 
 @app.get("/api/v3/room/decisions")

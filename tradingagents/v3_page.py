@@ -759,6 +759,9 @@ def _tally(got: dict, t, span_days: float) -> tuple[list, list, dict]:
             "funding": round(x["funding"], 4), "pnl": pnl, "total": total,
             "measured_exit": bool(x["measured_exit"]),
             "funding_estimated": bool(x["funding_estimated"])})
+        if x["why"] == "END" and "stop_now" in x:     # still open: the stop it holds now
+            rows[-1].update({"stop_now": x["stop_now"], "trail_dist": x.get("trail_dist"),
+                             "target_px": x.get("target_px")})
     missed = []
     for x in got["missed"]:
         mk = x["market"]

@@ -1,8 +1,9 @@
 "use client";
 /** AUTO TRADE V3 (operator, Dec 14, 2026: "create a new tab called Auto trade v3"). A PRACTICE
  * room for Backtest v3's trend strategies: a daily pass switches strategies on and off by written
- * rules, and every hour the room follows the ones that are on with the research's own engine
- * (tradingagents/v3_room.py). It places no order and uses no real money. Every figure, rule and
+ * rules, and the room follows the ones that are on with the research's own engine
+ * (tradingagents/v3_room.py) - every hour, and at once when the live price touches a stop or a
+ * candle closes (tradingagents/v3_room_live.py). It places no order and uses no real money. Every figure, rule and
  * sentence below comes from the server; the trades and the decisions are paged and filtered there.
  * The risk box rescales every dollar from the $5 a trade the room measures.
  */
@@ -26,7 +27,88 @@ type Room = { ready: boolean; enabled: boolean | null; why?: string; error?: str
     errors: { text: string; at_ms: number }[]; failed: { text: string }[] };
   on: Row[]; off: Row[];
   summary?: { trades: number; wins: number; losses: number; profit: number;
-    worst_run_usd: number; worst_run_trades: number; open: number } };
+    worst_run_usd: number; worst_run_trades: number; open: number; carried?: number } };
+type LiveRow = { strategy: string; coin: string; tf: string; side: string; entry: number; entry_ms: number;
+  leverage: number; notional: number; price: number | null; price_s: number | null; stop: number | null;
+  liq_px: number | null; to_stop_pct: number | null; to_liq_pct: number | null; pnl_now: number | null;
+  touched: string | null };
+type Live = { running: boolean; connected: boolean; why?: string; age_s?: number; followed_s?: number | null;
+  rows: LiveRow[] };
+
+const px = (v: number | null) => (v === null ? "—" : Number(v.toPrecision(6)).toString());
+const pct = (v: number | null) => (v === null ? "—" : `${v.toFixed(2)}%`);
+
+/** The room's open trades on the LIVE price (operator, Dec 15, 2026: "i want a live websocket
+ * instead refreshing every hour, i might get liquidated"). Read every 2 seconds from the
+ * back end's own socket; a down feed is said and shows no price. When the follower books
+ * something new (a stop touched, a candle closed) the page reloads at once. */
+function LivePanel({ scale, onFollowed }: { scale: number; onFollowed: () => void }) {
+  const [live, setLive] = useState<Live | null>(null);
+  const [seen, setSeen] = useState<number | null>(null);
+  useEffect(() => {
+    let on = true;
+    const go = async () => {
+      try {
+        const l = await getJson<Live>("/api/v3/room/live");
+        if (on) setLive(l);
+      } catch { if (on) setLive(null); }
+    };
+    go();
+    const t = setInterval(go, 2_000);
+    return () => { on = false; clearInterval(t); };
+  }, []);
+  useEffect(() => {
+    const f = live?.followed_s ?? null;
+    if (f !== null && seen !== null && f !== seen) onFollowed();
+    if (f !== null) setSeen(f);
+  }, [live?.followed_s, seen, onFollowed]);
+  if (!live) return <p className="text-theme-xs text-warning-600">Live prices: the back end did not answer.</p>;
+  const state = !live.running ? (live.why ?? "the live watcher is not running")
+    : live.connected ? `watching live — the exchange's price, checked every 2 seconds against each trade's stop`
+      : "the live price connection is DOWN: no price is shown, and stops are only checked by the hourly pass until it is back";
+  return (
+    <div className="max-w-5xl rounded border border-gray-200 p-3 dark:border-gray-800">
+      <p className={`text-theme-sm font-semibold ${live.running && live.connected ? "text-success-600" : "text-error-600"}`}>
+        Live: {state}
+      </p>
+      {live.rows.length === 0 ? (
+        <p className="mt-1 text-theme-xs text-gray-500">No counted trade is open right now, so there is nothing to watch.</p>
+      ) : (
+        <div className="mt-2 overflow-x-auto">
+          <Table>
+            <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
+              <TableRow>
+                {["ID", "Coin", "Side", "Entry", "Price now", "Stop now", "To stop", "Liquidation at", "To liquidation", "Leverage", "Profit now (every cost)"].map((h) => (
+                  <TableCell key={h} isHeader className={th}>{h}</TableCell>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody className="divide-y divide-gray-100 dark:divide-white/[0.05]">
+              {live.rows.map((r) => (
+                <TableRow key={`${r.strategy}-${r.entry_ms}`}>
+                  <TableCell className={`${td} font-medium`}>#{shortId(r.strategy)}</TableCell>
+                  <TableCell className={td}>{coinOf(r.coin)} {r.tf}</TableCell>
+                  <TableCell className={td}>{r.side}</TableCell>
+                  <TableCell className={td}>{px(r.entry)}</TableCell>
+                  <TableCell className={`${td} font-semibold`}>{px(r.price)}</TableCell>
+                  <TableCell className={td}>{px(r.stop)}{r.touched ? ` (touched ${r.touched})` : ""}</TableCell>
+                  <TableCell className={`${td} ${r.to_stop_pct !== null && r.to_stop_pct < 0.5 ? "text-error-600 font-semibold" : ""}`}>{pct(r.to_stop_pct)}</TableCell>
+                  <TableCell className={td}>{r.liq_px === null ? "unknown (rate not read)" : px(r.liq_px)}</TableCell>
+                  <TableCell className={`${td} ${r.to_liq_pct !== null && r.to_liq_pct < 2 ? "text-error-600 font-semibold" : ""}`}>{pct(r.to_liq_pct)}</TableCell>
+                  <TableCell className={td}>{r.leverage}x</TableCell>
+                  <TableCell className={`${td} font-semibold ${r.pnl_now !== null && r.pnl_now < 0 ? "text-error-600" : "text-success-600"}`}>{r.pnl_now === null ? "—" : money(r.pnl_now * scale)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <p className="mt-1 text-theme-xs text-gray-500">
+            A tick at or past the stop books the exit within about two minutes (the minute it happened in is read first); the stop always sits inside 80% of the way to liquidation.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
 type Trade = { strategy: string; coin: string; tf: string; state: string; side: number;
   entry_ms: number; entry: number; exit_ms: number; exit: number; why: string; pnl: number;
   leverage: number; notional: number; open: boolean };
@@ -38,7 +120,7 @@ type Decisions = { decisions: { at_ms: number; id: string; coin: string; action:
 const th = "px-3 py-2 text-left text-theme-xs font-medium text-gray-500 dark:text-gray-400";
 const td = "whitespace-nowrap px-3 py-2 text-theme-sm tabular-nums text-gray-700 dark:text-gray-300";
 const money = (v: number) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
-const plural = (n: number, w: string) => `${n} ${n === 1 ? w : `${w}s`}`;
+const plural = (n: number, w: string) => `${n} ${n === 1 ? w : w.endsWith("y") ? `${w.slice(0, -1)}ies` : `${w}s`}`;
 const shortId = (id: string) => id.replace(/^#/, "");
 const coinOf = (c: string) => c.replace("_USDT", "");
 type Key = "id" | "coin" | "profit" | "trades" | "win_rate" | "worst_run_usd";
@@ -150,8 +232,12 @@ export default function AutoTradeV3() {
                 <span className={s.profit >= 0 ? "text-success-600" : "text-error-600"}>{money(s.profit * scale)}</span></b>
               {s.trades > 0 && `; worst losing run ${s.worst_run_trades ? `${money(s.worst_run_usd * scale)} over ${plural(s.worst_run_trades, "trade")}` : "none"}`}
               ; {s.open} open now.
+              {(s.carried ?? 0) > 0 && (
+                <span className="font-normal"> {plural(s.carried ?? 0, "strategy")} {s.carried === 1 ? "was" : "were"} already in a trade when switched on: that trade is not counted, and {s.carried === 1 ? "it takes" : "they take"} no new one until it ends.</span>
+              )}
             </p>
           )}
+          <LivePanel scale={scale} onFollowed={load} />
           {(st.failed.length > 0 || st.errors.length > 0) && (
             <p className="max-w-3xl text-theme-xs text-warning-600 dark:text-warning-400">
               Not read: {[...st.failed.map((e) => e.text), ...st.errors.map((e) => `${e.text} (${fmtWhenMs(e.at_ms)})`)].join("; ")}

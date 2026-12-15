@@ -136,8 +136,11 @@ def follow(x: dict, plan: dict, since_ms: int, now_ms: int, *, fx=None, run=None
 
 
 def _slim(t: dict) -> dict:
-    return {k: t[k] for k in ("side", "entry_ms", "entry", "exit_ms", "exit", "why", "pnl",
-                              "leverage", "notional", "measured_exit")}
+    out = {k: t[k] for k in ("side", "entry_ms", "entry", "exit_ms", "exit", "why", "pnl",
+                             "leverage", "notional", "measured_exit")}
+    if t["why"] == "END":       # an open trade's live stop, for the live watcher
+        out.update({k: t.get(k) for k in ("stop_now", "trail_dist", "target_px")})
+    return out
 
 
 def summary(rows: list[dict]) -> dict:
